@@ -260,11 +260,14 @@ object RootHelper {
     }.getOrNull()
 
     /**
-     * The domain names a rule document claims, in first-seen order.
+     * The hostnames a rule document claims, in first-seen order.
      *
      * The document is the kernel's own JSON (`groups[].entries[].domains[]`), so
      * this is a read of that shape rather than a second parser for the hosts
-     * text.
+     * text. Each domain is folded with [RuleNames.normalize] — the document
+     * stores match patterns (`*.example.com`), while a hosts line and a DNS
+     * answer can only express the parent hostname — and the result is
+     * de-duplicated.
      *
      * An empty result is a real state — it is what the rule set looks like before
      * the first fetch lands — and its consequence is silent: the tunnel comes up
@@ -283,7 +286,7 @@ object RootHelper {
                 for (e in 0 until entries.length()) {
                     val domains = entries.optJSONObject(e)?.optJSONArray("domains") ?: continue
                     for (d in 0 until domains.length()) {
-                        val name = normalizeDomain(domains.optString(d)) ?: continue
+                        val name = RuleNames.normalize(domains.optString(d)) ?: continue
                         collected.add(name)
                     }
                 }
@@ -303,31 +306,6 @@ object RootHelper {
             KernelState.log(context, KernelState.LogEntry.Level.WARN, TAG, R.string.log_root_no_domains)
         }
         return names
-    }
-
-    /**
-     * The name a hosts line and a DNS answer can actually use.
-     *
-     * The rule document's `domains` are **match patterns**, not hostnames: an
-     * entry may carry `*.example.com` (and the s302 document does). A hosts file
-     * has no wildcard syntax — `127.0.0.2 *.example.com` matches the literal
-     * string, so every name it was written for falls through to its real
-     * address — and a DNS question can never equal a pattern. The parent name is
-     * what covers the same tree under the kernel's suffix walk, and it is the
-     * only form both consumers can express.
-     *
-     * `null` for anything that cannot be a hostname: single-label names, and
-     * anything still carrying a wildcard, a path separator or whitespace after
-     * normalisation.
-     */
-    private fun normalizeDomain(raw: String): String? {
-        var name = raw.trim().lowercase()
-        if (name.startsWith("*.")) name = name.substring(2)
-        else if (name.startsWith(".")) name = name.substring(1)
-        name = name.trimEnd('.')
-        if (name.isEmpty() || !name.contains('.')) return null
-        if (name.any { it == '*' || it == '/' || it.isWhitespace() }) return null
-        return name
     }
 
     private const val TIMEOUT_MS = 20_000L

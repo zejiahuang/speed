@@ -157,13 +157,13 @@ class DnsRedirect(
     }
 
     /**
-     * The names to answer for, folded to lower case once.
+     * The names to answer for, folded once by [RuleNames].
      *
-     * [question] lowercases the name it parses, and DNS names are
-     * case-insensitive, so the set has to be folded the same way. `domainsOf`
-     * copies the rule document verbatim, so a document that spelled a name with a
+     * DNS names are case-insensitive, so a document that spelled a name with a
      * capital would otherwise fall through to the forwarder and be answered with
      * the real address — the interception silently not happening for that name.
+     * `RuleNames` also turns a wildcard pattern into the parent hostname, because
+     * a DNS question can never equal `*.example.com`.
      *
      * **A rule name covers its subdomains.** The kernel's lookup walks labels
      * (`a.b.example.com` → `b.example.com` → `example.com`), so a rule for
@@ -177,7 +177,7 @@ class DnsRedirect(
      * [updateNames].
      */
     @Volatile
-    private var names: Set<String> = normalize(names)
+    private var names: Set<String> = RuleNames.normalizeAll(names)
 
     /**
      * Replace the names a running responder answers for.
@@ -188,48 +188,16 @@ class DnsRedirect(
      * switched off would keep arriving and be refused.
      */
     fun updateNames(updated: Set<String>) {
-        names = normalize(updated)
+        names = RuleNames.normalizeAll(updated)
     }
 
     /**
      * Whether [name] is one this responder must answer.
      *
-     * Walks the label boundaries rather than testing equality — see [names].
-     * A label walk is a handful of hash lookups and cannot loop: each step
-     * removes at least one label, so a name with no dot terminates the first
-     * time.
+     * The rule is [RuleNames.owns], in the same place the folded set was built —
+     * see [names] for why equality is the wrong question.
      */
-    private fun owns(name: String): Boolean {
-        var candidate = name
-        while (true) {
-            if (candidate in names) return true
-            val dot = candidate.indexOf('.')
-            if (dot < 0) return false
-            candidate = candidate.substring(dot + 1)
-        }
-    }
-
-    /**
-     * Fold rule names to what a DNS question can be compared against.
-     *
-     * `*.example.com` is a rule *pattern*; a hosts file has no wildcard and a
-     * DNS question never contains one, so the pattern's parent is the name that
-     * covers the same tree under the suffix walk. Dropping a pattern wholesale
-     * would make every name it was meant to capture bypass the responder.
-     */
-    private fun normalize(all: Set<String>): Set<String> {
-        val folded = HashSet<String>(all.size)
-        for (raw in all) {
-            var name = raw.trim().lowercase()
-            if (name.startsWith("*.")) name = name.substring(2)
-            else if (name.startsWith(".")) name = name.substring(1)
-            name = name.trimEnd('.')
-            if (name.isEmpty() || !name.contains('.')) continue
-            if ('*' in name || '/' in name || name.any { it.isWhitespace() }) continue
-            folded.add(name)
-        }
-        return folded
-    }
+    private fun owns(name: String): Boolean = RuleNames.owns(names, name)
 
     /** How many queries have arrived; the first one is logged. See [handle]. */
     private val seen = AtomicInteger()
