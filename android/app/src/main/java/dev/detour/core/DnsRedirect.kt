@@ -164,8 +164,72 @@ class DnsRedirect(
      * copies the rule document verbatim, so a document that spelled a name with a
      * capital would otherwise fall through to the forwarder and be answered with
      * the real address — the interception silently not happening for that name.
+     *
+     * **A rule name covers its subdomains.** The kernel's lookup walks labels
+     * (`a.b.example.com` → `b.example.com` → `example.com`), so a rule for
+     * `example.com` serves every name under it. Matching this set by equality
+     * would cover only the apex and let every subdomain — the majority of what a
+     * rule list names — resolve to its real address. That is the shape of a
+     * tunnel that reports itself connected and accelerates nothing, so [owns]
+     * mirrors the kernel's walk instead.
+     *
+     * Mutable because a rule switch moves while the mode is up; see
+     * [updateNames].
      */
-    private val names: Set<String> = names.mapTo(HashSet()) { it.lowercase() }
+    @Volatile
+    private var names: Set<String> = normalize(names)
+
+    /**
+     * Replace the names a running responder answers for.
+     *
+     * Called when the rule set is swapped under a live root session. Without it
+     * the MITM router would honour the new document while DNS kept sending only
+     * the old names here: a domain switched on would never arrive, and one
+     * switched off would keep arriving and be refused.
+     */
+    fun updateNames(updated: Set<String>) {
+        names = normalize(updated)
+    }
+
+    /**
+     * Whether [name] is one this responder must answer.
+     *
+     * Walks the label boundaries rather than testing equality — see [names].
+     * A label walk is a handful of hash lookups and cannot loop: each step
+     * removes at least one label, so a name with no dot terminates the first
+     * time.
+     */
+    private fun owns(name: String): Boolean {
+        var candidate = name
+        while (true) {
+            if (candidate in names) return true
+            val dot = candidate.indexOf('.')
+            if (dot < 0) return false
+            candidate = candidate.substring(dot + 1)
+        }
+    }
+
+    /**
+     * Fold rule names to what a DNS question can be compared against.
+     *
+     * `*.example.com` is a rule *pattern*; a hosts file has no wildcard and a
+     * DNS question never contains one, so the pattern's parent is the name that
+     * covers the same tree under the suffix walk. Dropping a pattern wholesale
+     * would make every name it was meant to capture bypass the responder.
+     */
+    private fun normalize(all: Set<String>): Set<String> {
+        val folded = HashSet<String>(all.size)
+        for (raw in all) {
+            var name = raw.trim().lowercase()
+            if (name.startsWith("*.")) name = name.substring(2)
+            else if (name.startsWith(".")) name = name.substring(1)
+            name = name.trimEnd('.')
+            if (name.isEmpty() || !name.contains('.')) continue
+            if ('*' in name || '/' in name || name.any { it.isWhitespace() }) continue
+            folded.add(name)
+        }
+        return folded
+    }
 
     /** How many queries have arrived; the first one is logged. See [handle]. */
     private val seen = AtomicInteger()
@@ -357,7 +421,7 @@ class DnsRedirect(
                 "${question?.name ?: "?"} ($from:$port)",
             )
         }
-        if (question == null || question.name !in names) {
+        if (question == null || !owns(question.name)) {
             // Not ours: forward it unchanged. A message this cannot even read is
             // forwarded for the same reason — passing it along is the only answer
             // that cannot make things worse.

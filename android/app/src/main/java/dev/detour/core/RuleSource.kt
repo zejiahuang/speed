@@ -453,6 +453,28 @@ data class RuleSource(
             if (mode == KernelState.Mode.ROOT) rootSource() else selected
 
         /**
+         * The sources root mode tries, in order.
+         *
+         * The pinned document first, because it is the only one that ships an
+         * upstream for every name it lists. It is a third-party endpoint, though,
+         * and the root install cannot start at all without a document — so the
+         * selected source, then the default, are kept as fallbacks. Both are hosts
+         * documents, which already carry addresses; coverage is narrower than the
+         * pinned list, but a working mode beats a refused one.
+         *
+         * The caller decides whether a candidate is actually *usable* (a hosts
+         * file written for a desktop-side proxy resolves everything to loopback
+         * and intercepts nothing) — see `RulesRepository.loadRoot`.
+         */
+        fun rootCandidates(selected: RuleSource): List<RuleSource> {
+            val pinned = rootSource()
+            val candidates = linkedSetOf(pinned)
+            if (selected.id != pinned.id) candidates.add(selected)
+            defaults().firstOrNull { it.id != selected.id }?.let(candidates::add)
+            return candidates.toList()
+        }
+
+        /**
          * Serialise the user-added sources. Built-ins are skipped — see the class
          * comment for why they must not be frozen into storage.
          *

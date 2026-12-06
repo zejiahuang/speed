@@ -170,7 +170,15 @@ class DetourVpnService : VpnService() {
                 // measurement that forces it — so the rule set the proxy is built on
                 // is deliberately not the one the settings screen offers.
                 val source = RuleSource.forMode(mode, Prefs.of(this@DetourVpnService).selectedSource)
-                val document = RulesRepository.load(this@DetourVpnService, source = source)
+                // Root mode goes through the fallback chain: its pinned document
+                // is the only one that maps all its names to reachable upstreams,
+                // but it is a third-party endpoint and the mode must not refuse to
+                // start when it is gone. See `RulesRepository.loadRoot`.
+                val document = if (mode == KernelState.Mode.ROOT) {
+                    RulesRepository.loadRoot(this@DetourVpnService)
+                } else {
+                    RulesRepository.load(this@DetourVpnService, source = source)
+                }
                 KernelState.log(
                     this@DetourVpnService,
                     KernelState.LogEntry.Level.INFO,
@@ -718,12 +726,14 @@ class DetourVpnService : VpnService() {
         scope.launch {
             try {
                 // No source passed, deliberately: this reloads "the document the
-                // running mode uses", and [RulesRepository.load] derives that from
-                // the mode in [KernelState]. Naming one here would be a second copy
-                // of that rule, and the copy that mattered would be this one —
-                // reloading in root mode has to re-read root mode's document, not
-                // the one the settings screen has selected.
-                val document = RulesRepository.load(this@DetourVpnService, forceRefresh = false)
+                // running mode uses". Root mode has to go through the same
+                // fallback chain its start used, or a rule switch after a
+                // fallback would silently pin it back to the dead source.
+                val document = if (root != null) {
+                    RulesRepository.loadRoot(this@DetourVpnService, forceRefresh = false)
+                } else {
+                    RulesRepository.load(this@DetourVpnService, forceRefresh = false)
+                }
                 val applied = when {
                     tunnel != null -> tunnel.replaceRules(document)
                     relay != null -> relay.replaceRules(document)
@@ -737,7 +747,12 @@ class DetourVpnService : VpnService() {
                 // domain switched on would never arrive, and one switched off
                 // would keep arriving and be refused.
                 if (root != null) {
-                    rootSession?.setNames(RootHelper.domainsOf(this@DetourVpnService, document))
+                    val names = RootHelper.domainsOf(this@DetourVpnService, document)
+                    rootSession?.setNames(names)
+                    // The responder holds its own copy of the names; a rule switch
+                    // that only moved the hosts file would leave DNS answering the
+                    // old set. Same document, both halves.
+                    dnsRedirect?.updateNames(names.toSet())
                 }
                 if (applied) {
                     KernelState.log(

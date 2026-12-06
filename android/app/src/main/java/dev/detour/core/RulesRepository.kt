@@ -404,6 +404,81 @@ object RulesRepository {
     }
 
     /**
+     * Load the document root mode must run on, with a fallback chain.
+     *
+     * The pinned source is the only one that supplies an upstream for every name
+     * it lists, so it is tried first. It is a third-party endpoint, though, and
+     * its failure is total: with no cache, a dead endpoint means the mode cannot
+     * start at all. The selected source and then the default one are hosts
+     * documents, which already carry addresses — narrower coverage, but a working
+     * mode instead of a refused one.
+     *
+     * A candidate whose every address is loopback is skipped. That is what a
+     * hosts file written for a desktop-side proxy looks like (the retired `/2`
+     * document), and feeding it to this mode produces a tunnel that reports
+     * itself up and intercepts nothing.
+     */
+    fun loadRoot(context: Context, forceRefresh: Boolean = false): ByteArray {
+        val candidates = RuleSource.rootCandidates(Prefs.of(context).selectedSource)
+        var last: Throwable? = null
+        for ((index, source) in candidates.withIndex()) {
+            val document = try {
+                load(context, forceRefresh, source)
+            } catch (err: Throwable) {
+                last = err
+                continue
+            }
+            if (!hasUpstream(document)) {
+                last = IllegalStateException(
+                    context.getString(R.string.err_root_no_upstream, source.id),
+                )
+                continue
+            }
+            if (index > 0) {
+                KernelState.log(
+                    context,
+                    KernelState.LogEntry.Level.WARN,
+                    TAG,
+                    R.string.log_root_source_fallback,
+                    candidates.first().id,
+                    source.id,
+                )
+            }
+            return document
+        }
+        throw last ?: IllegalStateException(context.getString(R.string.err_root_no_source))
+    }
+
+    /**
+     * Whether [document] names at least one address a root-mode proxy can dial.
+     *
+     * Placeholders such as `{Cloudflare}` count — the kernel resolves them.
+     * Loopback and the unspecified address do not: a connection re-originated to
+     * one of those goes straight back into the device, which is exactly the `/2`
+     * failure this check exists to catch.
+     */
+    private fun hasUpstream(document: ByteArray): Boolean = runCatching {
+        val groups = JSONObject(String(document, Charsets.UTF_8)).optJSONArray("groups")
+            ?: return@runCatching false
+        for (g in 0 until groups.length()) {
+            val entries = groups.optJSONObject(g)?.optJSONArray("entries") ?: continue
+            for (e in 0 until entries.length()) {
+                val ips = entries.optJSONObject(e)?.optJSONArray("ips") ?: continue
+                for (i in 0 until ips.length()) {
+                    val address = ips.optString(i).trim()
+                    if (address.isNotEmpty() && address !in LOOPBACK_ADDRESSES) {
+                        return@runCatching true
+                    }
+                }
+            }
+        }
+        false
+    }.getOrDefault(false)
+
+    private val LOOPBACK_ADDRESSES =
+        setOf("127.0.0.1", "127.0.0.2", "::1", "0.0.0.0", "localhost")
+
+    /**
      * The identity to stamp for [source].
      *
      * Total, and that is a consequence of the parameter rather than a choice: the

@@ -118,6 +118,31 @@ class RuleSourceModeTest {
     }
 
     @Test
+    fun rootCandidatesTryThePinnedSourceFirst() {
+        val selected = RuleSource.defaults().first { it.id == RuleSource.GITHUB_HOSTS_ID }
+        val ids = RuleSource.rootCandidates(selected).map { it.id }
+        assertEquals(
+            listOf(
+                RuleSource.S302_UPSTREAM_ID,
+                RuleSource.GITHUB_HOSTS_ID,
+                RuleSource.HELLOGITHUB_HOSTS_ID,
+            ),
+            ids,
+        )
+        assertEquals("a candidate must not be repeated", ids.size, ids.toSet().size)
+    }
+
+    @Test
+    fun rootCandidatesKeepACustomSelectionThenTheDefault() {
+        val custom = helloGithub().copy(id = "custom", url = "https://example.com/rules")
+        val ids = RuleSource.rootCandidates(custom).map { it.id }
+        assertEquals(
+            listOf(RuleSource.S302_UPSTREAM_ID, "custom", RuleSource.HELLOGITHUB_HOSTS_ID),
+            ids,
+        )
+    }
+
+    @Test
     fun aPinnedSourceCarriesNoMirrors() {
         // Stated rather than left implicit: the two built-in documents each have a
         // fallback endpoint because they are mirrored elsewhere. This one is served

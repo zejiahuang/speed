@@ -37,17 +37,19 @@ object BuildFlags {
     const val TUN_ONLY = false
 
     /**
-     * Whether root mode is offered — **off, for now.**
+     * Whether root mode is offered.
      *
-     * The mode is withheld rather than deleted: its implementation (`RootHelper`,
-     * `DnsRedirect`, the service's `startRoot`) is untouched, and this constant is
-     * the one switch that puts it back on screen when that path is reworked. With
-     * it `false` the picker has no root row, a stored `root` restores as `PROXY`,
-     * the console refuses `mode root`, and the service refuses a start that names
-     * it — so neither an old setting nor a script can reach it.
+     * **On again**, after the root path was repaired: the pinned rule source is a
+     * third-party endpoint that has gone dark, so the mode now falls back through
+     * the selected and default hosts documents instead of refusing to start
+     * (`RulesRepository.loadRoot`); the hosts block is rewritten in place through
+     * the bind mount instead of writing the read-only `/etc/hosts`; and the DNS
+     * responder matches rule names by suffix and follows rule switches.
      *
-     * Unlike [TUN_ONLY], this does not change how the restore treats the *other*
-     * modes; only the root value is overridden.
+     * The switch stays because withdrawing a mode has to be one constant, not a
+     * revert: flipping it `false` hides the picker row, restores a stored `root`
+     * as `PROXY`, refuses the console's `mode root`, and makes the service reject
+     * a start that names it.
      */
-    const val ROOT_MODE = false
+    const val ROOT_MODE = true
 }

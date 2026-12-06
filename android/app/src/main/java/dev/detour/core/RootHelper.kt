@@ -283,7 +283,8 @@ object RootHelper {
                 for (e in 0 until entries.length()) {
                     val domains = entries.optJSONObject(e)?.optJSONArray("domains") ?: continue
                     for (d in 0 until domains.length()) {
-                        domains.optString(d).takeIf { it.isNotBlank() }?.let { collected.add(it) }
+                        val name = normalizeDomain(domains.optString(d)) ?: continue
+                        collected.add(name)
                     }
                 }
             }
@@ -302,6 +303,31 @@ object RootHelper {
             KernelState.log(context, KernelState.LogEntry.Level.WARN, TAG, R.string.log_root_no_domains)
         }
         return names
+    }
+
+    /**
+     * The name a hosts line and a DNS answer can actually use.
+     *
+     * The rule document's `domains` are **match patterns**, not hostnames: an
+     * entry may carry `*.example.com` (and the s302 document does). A hosts file
+     * has no wildcard syntax — `127.0.0.2 *.example.com` matches the literal
+     * string, so every name it was written for falls through to its real
+     * address — and a DNS question can never equal a pattern. The parent name is
+     * what covers the same tree under the kernel's suffix walk, and it is the
+     * only form both consumers can express.
+     *
+     * `null` for anything that cannot be a hostname: single-label names, and
+     * anything still carrying a wildcard, a path separator or whitespace after
+     * normalisation.
+     */
+    private fun normalizeDomain(raw: String): String? {
+        var name = raw.trim().lowercase()
+        if (name.startsWith("*.")) name = name.substring(2)
+        else if (name.startsWith(".")) name = name.substring(1)
+        name = name.trimEnd('.')
+        if (name.isEmpty() || !name.contains('.')) return null
+        if (name.any { it == '*' || it == '/' || it.isWhitespace() }) return null
+        return name
     }
 
     private const val TIMEOUT_MS = 20_000L
@@ -742,12 +768,46 @@ object RootHelper {
         fun setNames(names: List<String>): Boolean {
             val block = blockPath ?: return false
             block.writeBytes(hostsBlock(names).toByteArray(Charsets.UTF_8))
+
+            // Rebuild from what is **live now**, not from `hosts.orig`. The mount
+            // target is a shared file: another app may have added its own lines
+            // since the install, and copying the original over the top would throw
+            // those away. The live read is the same one [hostsIntact] already does,
+            // so it needs no privilege.
+            val current = runCatching { File(HOSTS).readText() }.getOrNull() ?: return false
+            // Written in the app's own directory and then copied by `su`: the
+            // staged file is root-owned and mode 0644, so the app cannot truncate
+            // it, and `/system` — where an unmounted `/etc/hosts` lives — is
+            // read-only. The copy has to land on the *existing* inode, because the
+            // bind mount points at it; a rename would swap the inode and the mount
+            // would keep serving the old content.
+            val rebuilt = File(block.parentFile, "hosts.rebuild")
+            val text = stripBlock(current).trimEnd() + "\n" + hostsBlock(names)
+            val wrote = runCatching { rebuilt.writeText(text) }.isSuccess
+            if (!wrote) return false
             val result = shell.run(
-                listOf("cat $STAGE/hosts.orig ${block.absolutePath} > $HOSTS"),
+                listOf("cat ${rebuilt.absolutePath} > $STAGE/hosts.new"),
                 TIMEOUT_MS,
             )
-            if (result.ok) appliedNames = names
-            return result.ok
+            rebuilt.delete()
+            if (!result.ok) return false
+            appliedNames = names
+            // The copy can succeed while the mount is gone — then it edits a file
+            // nobody reads. Asking the live file is what tells the two apart, and
+            // a `false` here is reported rather than papered over.
+            return hostsIntact()
+        }
+
+        /** [text] without the block this session owns. Handles a duplicated block. */
+        private fun stripBlock(text: String): String {
+            var out = text
+            while (true) {
+                val begin = out.indexOf(HOSTS_BEGIN)
+                if (begin < 0) return out
+                val end = out.indexOf(HOSTS_END, begin + HOSTS_BEGIN.length)
+                if (end < 0) return out
+                out = out.substring(0, begin) + out.substring(end + HOSTS_END.length)
+            }
         }
 
         /**
