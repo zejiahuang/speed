@@ -194,22 +194,29 @@ Toolkit's acceleration rules, which root mode is pinned to — and you can add y
 
 | Source | Shape | Size | Used by |
 | --- | --- | --- | --- |
-| `Watt Toolkit` — **default** | `<dial name> <TAB> <original domain>` | 846 domains | VPN / proxy mode; **root mode, always** |
+| `Watt Toolkit` — **default** | `<dial name> <TAB> <original domain>` | 100 rules | VPN / proxy mode; **root mode, always** |
 | `HelloGitHub (GitHub520)` — first fallback | hosts | 40 domains | VPN / proxy mode; root's first fallback |
 | `github-hosts` — third source | hosts | 37 domains | VPN / proxy mode; root's second fallback |
 | Custom source / local file | any | whatever you import | VPN / proxy mode |
 
 **Why the default changed.** It used to be HelloGitHub's GitHub520 hosts file, which covers 40 GitHub domains.
-Watt Toolkit's document covers 846 domains (Steam, GitHub, Dropbox, …) and states, per domain, **where the
-connection has to be re-originated** — it is the one document all three modes can load. The two hosts sources stay
-selectable: they carry literal addresses, and they are what root mode falls back to when the Watt endpoint is down.
+Watt Toolkit's list covers about 100 domains (Steam, Twitch, Discord, Pixiv, GitHub, …) and states, per domain,
+**where the connection has to be re-originated** — it is the one document all three modes can load. The two hosts
+sources stay selectable: they carry literal addresses, and they are what root mode falls back to when the Watt list
+cannot be fetched.
 
-**The price of the Watt document, stated up front.** Its upstream field is a **dial name**, and only root mode's
-MITM terminates TLS and rewrites the SNI to that name. VPN / proxy mode do not terminate TLS, so the client still
-shakes hands with the original domain; CDN edges accept that for most entries (normal CDN behaviour), but the 42
-`!<address>` entries (dial the address, **send no SNI at all**) only work in root mode. In the other two modes they
-try the rule address, fail, and fall back to direct — exactly as if the rule did not exist. **Root mode is the
-complete form of this document.**
+**Why the list lives in this repository.** The `/3` aggregation the app used before is gone: its host
+`abhuang.dpdns.org` has **no DNS records at all** (A, AAAA and CNAME are all empty). Watt Toolkit 3.x loads its
+items from a private backend; what remains public and reproducible is the built-in list in 2.8.6's source, so
+`tools/make-watt-rules.py` turns it into `rules/watt.txt`, which is committed here and fetched through
+gh-proxy / jsDelivr. Refreshing the list needs a push, not a release.
+
+**The price of this list, stated up front.** Its upstream field is a **dial name**, and only root mode's MITM
+terminates TLS and rewrites the SNI to that name. VPN / proxy mode do not terminate TLS, so the client still shakes
+hands with the original domain; CDN edges accept that for most entries (normal CDN behaviour), but edges that
+require the dial name as SNI only work in root mode. **Root mode is the complete form of this list.** It is also
+what Watt actually ships — smaller than the old 846-domain aggregation, a real reduction in coverage, not an
+implementation gap.
 
 **Three facts about the old default still hold:** its primary address `raw.hellogithub.com` is in Hong Kong and
 measured the lowest latency of every candidate (0.10–0.12 s); **the server expires on 2026-12-31** — the mirror is
@@ -222,13 +229,12 @@ from mainland China, and Android's `HttpURLConnection` does **not** fall back to
 work ⇒ a direct fetch fails deterministically for users there. The proxy serves the document byte-for-byte
 identically; it changes the transport, not the content.
 
-**Root mode is pinned to the Watt document and does not follow the picker.** The reason is that it has to say, per
+**Root mode is pinned to the Watt list and does not follow the picker.** The reason is that it has to say, per
 domain, **where that connection should go**: root mode hijacks names into a local TLS-terminating proxy, and the
 proxy has to **re-originate** every connection it terminates. The hosts shape of the same rule set cannot do this —
-all 862 domains point at `127.0.0.1`, which is the listening address of s302 on its own machine, and nothing on a
-phone listens on port 443. What the app loads is the `<dial name> <TAB> <original domain>` shape: the first field
-is a name, so the proxy gets an address that resolves from the current network; `!<address>` means "dial this
-address and send no SNI at all".
+in s302's hosts document every domain points at `127.0.0.1`, the listening address of s302 on its own machine, and
+nothing on a phone listens on port 443. What the app loads is the `<dial name> <TAB> <original domain>` shape: the
+first field is a name, so the proxy gets an address that resolves from the current network.
 
 The rest is management surface: three levels of drill-down (**group → domain → address**), search across domain /
 address / group name, per-group switches with all-on / all-off, and rule hot-replacement that does not interrupt

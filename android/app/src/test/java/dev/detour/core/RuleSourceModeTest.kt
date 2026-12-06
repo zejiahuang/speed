@@ -104,13 +104,13 @@ class RuleSourceModeTest {
 
     @Test
     fun thePinnedSourcePointsAtTheUpstreamArtifact() {
-        // The *path* is asserted rather than the whole URL: the host is this
-        // deployment's and may move, while `/3` is the artifact the pin is about —
-        // the document whose first field is a substitute upstream name. Pinning the
-        // full URL would make a host change look like a behaviour change.
+        // The *path* is asserted rather than the whole URL: the transport host may
+        // move, while `rules/watt.txt` is the artifact the pin is about — the
+        // document whose first field is a substitute upstream name. Pinning the
+        // full URL would make a mirror change look like a behaviour change.
         assertTrue(
-            "expected the /3 artifact, got ${RuleSource.rootSource().url}",
-            RuleSource.rootSource().url.endsWith("/3"),
+            "expected rules/watt.txt, got ${RuleSource.rootSource().url}",
+            RuleSource.rootSource().url.endsWith("/rules/watt.txt"),
         )
     }
 
@@ -140,11 +140,13 @@ class RuleSourceModeTest {
     }
 
     @Test
-    fun aPinnedSourceCarriesNoMirrors() {
-        // Stated rather than left implicit: the two built-in documents each have a
-        // fallback endpoint because they are mirrored elsewhere. This one is served
-        // by one host, so a mirror list here would be an invented URL that only
-        // surfaces as an extra timeout when the real one is down.
-        assertTrue(RuleSource.rootSource().mirrors.isEmpty())
+    fun thePinnedSourceIsMirrored() {
+        // The snapshot lives in this repository and a release must not depend on a
+        // single transport host, so the pinned source carries mirrors — and the
+        // identity URL has to stay out of them, or a failed fetch would be retried
+        // against the same host before moving on.
+        val pinned = RuleSource.rootSource()
+        assertTrue("expected mirrors", pinned.mirrors.isNotEmpty())
+        assertFalse(pinned.mirrors.any { it == pinned.url })
     }
 }

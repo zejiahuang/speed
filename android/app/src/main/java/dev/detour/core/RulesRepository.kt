@@ -57,9 +57,9 @@ import dev.detour.R
  * `/2` is therefore **retired** rather than offered: it was meaningful only next
  * to software this app does not ship. No source sets [RuleSource.unavailable] any
  * more, so "retired" here means *deleted*, not *hidden*. The document is still
- * fetched — by root mode, and in a different shape: `/3` carries the same rule set
- * with a **substitute upstream name** where `/2` has `127.0.0.1`, which is an
- * address a re-originating proxy can dial and a name it can be asked for. See
+ * fetched — by root mode, and in a different shape: the Watt list carries the same
+ * rule set with a **substitute upstream name** where `/2` has `127.0.0.1`, which is
+ * an address a re-originating proxy can dial and a name it can be asked for. See
  * [RuleSource.rootSource] for that document and its measured coverage.
  *
  * ## The merge

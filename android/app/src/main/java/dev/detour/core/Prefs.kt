@@ -1216,7 +1216,7 @@ class Prefs internal constructor(private val store: SharedPreferences) {
 
         if (version < 10) {
             // The default source moved from HelloGitHub's GitHub520 hosts file to
-            // Watt Toolkit's acceleration document (`/3`).
+            // Watt Toolkit's accelerator list (the `rules/watt.txt` snapshot).
             //
             // This is v8's trap again, in the same shape: `SharedPreferences`
             // returns a stored id over the new initialiser, so changing the default

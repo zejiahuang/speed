@@ -85,11 +85,10 @@
          would not tell the two apart. It was the default before the Watt document
          took that place and is still the first fallback root mode tries. -->
     <string name="rules_source_hellogithub">HelloGitHub（GitHub520）</string>
-    <!-- The default source and root mode's pinned one: Watt Toolkit's acceleration
-         document (the `/3` substitute-upstream list). Named after the product the
-         document comes from, because that is what a user recognises; "s302" alone
-         names the endpoint, not the rules, and reads like the retired hosts file
-         whose every address was 127.0.0.1. -->
+    <!-- The default source and root mode's pinned one: Watt Toolkit's accelerator
+         list, a snapshot committed as `rules/watt.txt`. Named after the product the
+         list comes from, because that is what a user recognises; the old name named
+         a transport host that no longer resolves. -->
     <string name="rules_source_watt">Watt Toolkit</string>
     <!-- Shown in root mode in place of the source picker. States the fact and the
          way out: the mode is what fixes the source, so switching modes is the
