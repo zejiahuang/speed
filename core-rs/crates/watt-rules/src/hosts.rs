@@ -1,26 +1,27 @@
-//! Hosts file support: the upstream's address-bearing source.
+//! Hosts file support: the rule format the default source uses.
 //!
-//! **Both** live rule sets are fetched in this form. `/1` (UsbEAm) and `/2`
-//! (Steamcommunity 302) each serve hosts text by default, and each can also emit
-//! `?format=json` — but that JSON is a *different schema* the kernel cannot parse
-//! (`{"entries":[{"ip":..,"domain":..}]}` vs `RuleDocument`'s
-//! `{"groups":[{"entries":[{"domains":[..],"ips":[..]}]}]}`), and every field on
-//! `RuleDocument` is `#[serde(default)]`, so the mismatch is accepted as an `Ok`
-//! document with zero entries rather than an error. Hosts text has no such
-//! failure mode.
+//! The Watt Toolkit snapshot (`rules/watt.txt`) and the GitHub520 / github-hosts
+//! documents the app offers are all hosts text. The kernel's own JSON schema is
+//! a different shape, and some aggregators' `?format=json` form is a *third*
+//! schema (`{"entries":[{"ip":..,"domain":..}]}` vs `RuleDocument`'s
+//! `{"groups":[{"entries":[{"domains":[..],"ips":[..]}]}]}`) that the kernel
+//! cannot parse: every field on `RuleDocument` is `#[serde(default)]`, so the
+//! mismatch is accepted as an `Ok` document with zero entries rather than an
+//! error. Hosts text has no such failure mode.
 //!
-//! Measured 2026-09-26: `/1` yields 15971 lines / 15952 addresses / 5225 domains
-//! (19 skipped); `/2` yields 862 lines / 862 domains, addresses all `127.0.0.1`.
-//! The two sets are not subsets of each other, so a client that wants coverage
-//! merges them — see `watt_rules::merge_documents`. This parser is what the same
-//! data the desktop tool consumes is read with.
+//! The snapshot measures 100 rules: 82 non-IP first fields (dial names) and 18
+//! literal addresses. The retired `/1` and `/2` endpoints used to feed this
+//! parser; they are gone along with their host's DNS record. Merging several
+//! documents is still supported — see `watt_rules::merge_documents`.
 //!
-//! The syntax is an ordinary hosts file plus two upstream conventions:
+//! The syntax is an ordinary hosts file plus three conventions:
 //! `# === [group name] ===` opens a section, so the grouping survives into the
-//! compiled rule set instead of collapsing into a single bucket; and a first
-//! field written `!<address>` means "dial this address and present no SNI",
-//! which is how a source with an address but no name for it expresses that —
-//! see `CompiledEntry::no_sni` for why that is a distinct claim.
+//! compiled rule set instead of collapsing into a single bucket; a first field
+//! written `!<address>` means "dial this address and present no SNI"; and a
+//! first field that is neither an IP nor `!<address>` is a **dial name** — an
+//! upstream hostname that is re-resolved at runtime — which is the form most of
+//! the Watt snapshot takes. See `CompiledEntry::no_sni` for why the `!` form is
+//! a distinct claim.
 
 use std::collections::BTreeMap;
 use std::net::IpAddr;

@@ -124,14 +124,14 @@ fn run(options: &Options) -> Result<(), Box<dyn std::error::Error>> {
     // --- rules --------------------------------------------------------------
     //
     // Every source that was named contributes, and the documents are unioned per
-    // domain before compiling. The default is one source: `/1` (UsbEAm host
-    // records — 5225 domains, 15952 real addresses). `/2` (the Steamcommunity 302
-    // hijack block) is *not* a default and merging it is not "better": its 862
-    // addresses are all `127.0.0.1`, and `Planner::can_relay` refuses a
-    // non-overridden loopback target, so the 675 merged domains it names alone are
-    // reset instead of going direct. Naming two is still allowed for an operator
-    // who runs a loopback reverse proxy. The old `/rules` and `/hosts?all=1`
-    // endpoints are retired.
+    // domain before compiling. The default is one source: the Watt Toolkit
+    // snapshot in `rules/watt.txt` (100 rules, 82 of them dial names). The retired
+    // `/1` and `/2` endpoints are gone with their host's DNS record; `/2` was
+    // never a default anyway, because its 862 addresses were all `127.0.0.1` and
+    // `Planner::can_relay` refuses a non-overridden loopback target, so the 675
+    // merged domains it named alone were reset instead of going direct. Naming
+    // more than one source is still allowed for an operator who runs a loopback
+    // reverse proxy.
     //
     // The union has to happen before compilation: the compiler keeps only the
     // first entry that claims a domain, so compiling each source and merging
@@ -166,9 +166,10 @@ fn run(options: &Options) -> Result<(), Box<dyn std::error::Error>> {
         )?);
     }
     // Every hosts source named contributes its own document; by default that is
-    // `/1` alone, unioned with the base document below. Skipped entirely under
-    // `--offline`: the default is a network URL, so without this guard `--offline`
-    // would still fetch it, which is the one thing the flag promises not to do.
+    // the Watt snapshot, unioned with the base document below. Skipped entirely
+    // under `--offline`: the default is a network URL, so without this guard
+    // `--offline` would still fetch it, which is the one thing the flag promises
+    // not to do.
     if !options.offline {
         for url in &options.hosts_url {
             let raw = fetcher.fetch(url)?;
@@ -561,11 +562,9 @@ fn describe_stats(stats: &Stats) -> String {
 /// Compile a hosts file into the rule set the daemon runs.
 ///
 /// Logged separately from the JSON path because the numbers are the reason to
-/// use it: the live upstream serves hosts text (`/1`, `/2`), and this is the path
-/// that reads it. The JSON path remains for documents that match `RuleDocument`
-/// (the built-in set; a pinned file) — it cannot read the endpoints' hosts text,
-/// and the endpoints' `?format=json` is a schema it silently reduces to zero
-/// entries.
+/// use it: the default source serves hosts text (`rules/watt.txt`), and this is
+/// the path that reads it. The JSON path remains for documents that match
+/// `RuleDocument` (the built-in set; a pinned file) — it cannot read hosts text.
 /// Parse a hosts payload into a document, logging what it held.
 ///
 /// Returns the document rather than a compiled set so that several sources can be

@@ -271,13 +271,12 @@ impl IpSelector {
     ///
     /// [`Self::rank`] already sinks such an address to the bottom, but sinking is
     /// meaningless when there is only one candidate: it is bottom and top at
-    /// once. That case is now **rare rather than the norm** — `/1` measured
-    /// 2026-09-26 gives 5225 domains and 15952 addresses (3.05 per domain), and
-    /// every one of those 5225 domains lists more than one address. The caller
-    /// still needs to ask the question directly, because a domain can be
-    /// *reduced* to a single candidate — for instance when every other address
-    /// was rejected outright — and then it can only reorder its *stages*
-    /// instead, which is the only lever left when there is nothing to rank.
+    /// once. That is the normal case for the default Watt snapshot, where most
+    /// rules name a single upstream, and it is still reachable for a hosts
+    /// document that is *reduced* to a single candidate — for instance when every
+    /// other address was rejected outright. The caller needs to ask the question
+    /// directly so it can reorder its *stages* instead, which is the only lever
+    /// left when there is nothing to rank.
     pub fn is_cooled(&self, addr: IpAddr, now: Instant) -> bool {
         self.stats
             .get(&addr)
@@ -458,8 +457,8 @@ mod tests {
         // `rank` sinks a cooled address, but with one candidate "sunk" still
         // means "first". The caller needs to ask directly so it can reorder its
         // stages instead, which is the only lever left once a domain has been
-        // narrowed to a single candidate (rare on `/1`, where every domain lists
-        // more than one address, but reachable when the others are rejected).
+        // narrowed to a single candidate (the normal case for the Watt snapshot,
+        // and reachable for any document when the other addresses are rejected).
         let mut selector = IpSelector::default();
         let now = Instant::now();
         assert!(!selector.is_cooled(ip(1), now), "untried is not cooled");

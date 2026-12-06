@@ -274,12 +274,13 @@ impl Options {
             }
         }
 
-        // More than one source is not a mistake — it is the recommended setup.
-        // The upstream publishes two *rule sets* that are not subsets of each
-        // other (now at the short paths `/1` and `/2`; the old `/rules` and
-        // `/hosts?all=1` are retired). Merged they are strictly better than
-        // either alone, so naming both is allowed and the documents are unioned
-        // per domain. `watt_rules::merge_documents` carries the measured numbers.
+        // More than one source is not a mistake — it is allowed for an operator
+        // who wants to union several documents. The retired upstream published
+        // two rule sets at short paths `/1` and `/2`; both are gone with the
+        // host's DNS record, and the default is now the single Watt snapshot.
+        // Unioning still happens per domain, so naming more than one URL is
+        // honoured rather than being last-wins. `watt_rules::merge_documents`
+        // carries the loopback caveat.
         if options.rules_file.is_some() && options.offline {
             // Not contradictory, but the combination suggests a misunderstanding:
             // a pinned document is already offline.
@@ -438,14 +439,15 @@ pub fn usage() -> String {
          \n\
          Rules:\n\
            --hosts-url <url>        hosts-format rule source; repeatable. Default\n\
-                                    is /1 (UsbEAm) only; add /2 only if you run a\n\
-                                    loopback reverse proxy -- its addresses are all\n\
-                                    127.0.0.1 and rules may not relay loopback\n\
+                                    is the Watt Toolkit snapshot in this repository\n\
+                                    (rules/watt.txt). A source whose addresses are\n\
+                                    all 127.0.0.1 is not a default: rules may not\n\
+                                    relay loopback\n\
            --hosts-file <path>      compile this hosts document instead, never fetching\n\
            --rules-url <url>        a JSON (`groups` shape) endpoint. Empty by\n\
-                                    default: the upstream retired the only public\n\
-                                    one, so the JSON lane is cache-or-builtin unless\n\
-                                    an upstream aggregator is named here\n\
+                                    default: no public one is known, so the JSON\n\
+                                    lane is cache-or-builtin unless an aggregator\n\
+                                    is named here\n\
            --rules-file <path>      compile this JSON document instead, never fetching\n\
            --cache-dir <path>       where the downloaded copy is kept\n\
            --max-age <seconds>      age at which the cached copy is stale (default: 21600)\n\

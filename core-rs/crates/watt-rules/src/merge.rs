@@ -1,74 +1,52 @@
 //! Merge rule documents from more than one source.
 //!
-//! The upstream used to publish two documents at `/hosts?all=1` and `/rules`;
-//! **both endpoints have been retired** (they now return an nginx 404) and were
-//! replaced by two *different rule sets* at the short paths `/1` and `/2`.
-//! Measured against the live endpoints:
-//!
-//! | | domains | addresses | domains with >1 address |
-//! |---|---:|---:|---:|
-//! | UsbEAm host records (`/1`) | 5225 | 15952 | **5225** |
-//! | S302 hijack block (`/2`) | 862 | 862 | **0** |
+//! The current default is a single hosts document — the Watt Toolkit snapshot in
+//! `rules/watt.txt` (100 rules, 82 dial names) — so this function is not on the
+//! daemon's default path. It remains because `--hosts-url` is repeatable and the
+//! app can combine a hosts source with its built-in JSON; an operator may name
+//! several documents and expects them unioned per domain.
 //!
 //! ## Merging is not automatically the goal here
 //!
 //! This function unions addresses per domain, and for two *address-bearing*
-//! documents that is strictly better than either alone. `/2` is not such a
-//! document. Every one of its 862 addresses is `127.0.0.1`, and that address has
-//! the *opposite* meaning in the two worlds it appears in: in the upstream
-//! aggregator that produced it, it points at a local reverse proxy (a hijack),
-//! but in this kernel a rule may not relay loopback at all.
-//! `Planner::can_relay` (`watt-stack`, planner.rs) returns false for a
-//! non-overridden loopback target, and `tcp.rs` answers such a flow with
-//! `socket.abort()` and a RST (`tcp_flows_rejected`). Note it is `can_relay`
-//! that inspects the *target*; `is_blocked_target` is called only over
-//! `decision.alternatives` (the tail of the candidate list), never the target.
+//! documents that is strictly better than either alone. A document whose
+//! addresses are all `127.0.0.1` is the exception. That address has the
+//! *opposite* meaning in the two worlds it appears in: in an upstream aggregator
+//! that publishes a hijack block it points at a local reverse proxy, but in this
+//! kernel a rule may not relay loopback at all. `Planner::can_relay`
+//! (`watt-stack`, planner.rs) returns false for a non-overridden loopback target,
+//! and `tcp.rs` answers such a flow with `socket.abort()` and a RST
+//! (`tcp_flows_rejected`). Note it is `can_relay` that inspects the *target*;
+//! `is_blocked_target` is called only over `decision.alternatives` (the tail of
+//! the candidate list), never the target.
 //!
-//! So merging `/2` in does not *add* coverage — it *breaks* it. Measured, the
-//! merged set is 5905 domains: 5230 hold a real address, and **675 are
-//! loopback-only, every one of them `/2`-only**. Each of those 675 would
-//! otherwise be unmatched and go direct and work; after the merge it compiles to
-//! a single `127.0.0.1` and is refused. That is why neither the daemon nor the
-//! app merges `/2` by default (see `DEFAULT_HOSTS_URLS` in `watt-daemon`; it is
-//! `/1` alone). An operator who genuinely runs a loopback reverse proxy opts in
-//! explicitly.
+//! So merging such a block in does not *add* coverage — it *breaks* it.
+//! Measured against the retired S302 block (862 domains, every address loopback),
+//! the merged set held 675 loopback-only domains, all of them from that block.
+//! Each would otherwise be unmatched and go direct and work; after the merge it
+//! compiled to a single `127.0.0.1` and was refused. That is why it was never a
+//! default in either the daemon or the app. An operator who genuinely runs a
+//! loopback reverse proxy opts in explicitly.
 //!
 //! This is not a reason to weaken the merge: it is a reason to be careful which
 //! documents are handed to it. `watt_rules` faithfully unions whatever it is
-//! given, and the 5225 multi-address domains of `/1` are exactly the address
-//! density the selector needs.
+//! given.
 //!
-//! ## Density is no longer the limit; correctness is
+//! ## Ranking room depends on the document
 //!
-//! The numbers above were re-measured 2026-09-26 and replaced an earlier record
-//! of 2879 domains / ~2900 addresses / 1.03 per domain / 79 multi-address
-//! domains. That earlier record is what justified "one stale address kills a
-//! domain": with a single candidate the selector had nothing to rank. It no
-//! longer holds — **every** domain in `/1` lists more than one address, so the
-//! selector has real ranking room.
-//!
-//! What replaces it is a limit ranking cannot remove. Sampling 25 domains from
-//! `/1` and testing each rule address for both TCP reachability and TLS
-//! certificate validity (`server_hostname` = the domain) gave **18/25 = 72%
-//! usable** on one run and 17/25 = 68% on an independent re-sample — so treat
-//! "roughly 7 in 10 usable" as the stable quantity, not the exact figure. The
-//! failures must not be conflated:
-//!
-//!   * **certificate mismatch** — the address connects but its chain does not
-//!     cover the domain. Architecturally unsolvable without MITM, which this
-//!     kernel refuses; the only fix is a *different* address.
-//!   * **refused** — connection refused / reset / EOF. Ranking can move past it.
-//!   * **timeout** — no response. Ranking can move past it, after cooldown.
-//!
-//! So merging buys more candidates to rank, but the ceiling on the rescue rate
-//! is set by how many of those candidates are *correct*, not how many there are.
-//! Re-measure by fetching `/1` and repeating the reachability + certificate test
-//! over a fresh sample; the 72% figure will drift, the method will not.
+//! A hosts document with many addresses per domain gives the selector real
+//! ranking room; the Watt snapshot mostly names one dial name per rule, so it
+//! does not. Where candidates exist, failures still split into three kinds that
+//! must not be conflated — a certificate mismatch (the address connects but its
+//! chain does not cover the domain), a refusal, and a timeout. Ranking can only
+//! reorder addresses that exist; it cannot turn a wrong address into a working
+//! one.
 //!
 //! A default `watt-daemon` run also folds in the built-in set as the base
 //! document (there is no JSON endpoint to fill that slot — see
 //! `DEFAULT_RULES_URL` in `watt-daemon`), so it reports a higher domain count
-//! than `/1` alone. The extras are builtin-only entries, not live-source data.
+//! than the snapshot alone. The extras are builtin-only entries, not live-source
+//! data.
 
 use std::collections::{HashMap, HashSet};
 

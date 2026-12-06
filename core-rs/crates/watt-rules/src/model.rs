@@ -1,7 +1,8 @@
 //! Serde model for the rule document the kernel parses.
 //!
-//! This is **not** the shape the upstream short paths return by default. `/1`
-//! and `/2` serve hosts text, and their `?format=json` form is a *different*
+//! This is **not** the shape the default rule source uses. The Watt snapshot
+//! (`rules/watt.txt`) and the app's other built-ins are hosts text, parsed by
+//! [`crate::parse_hosts`]. Some aggregators' optional JSON form is a *different*
 //! schema (`{"entries":[{"ip":..,"domain":..}]}`) that this model cannot read:
 //! every field below is `#[serde(default)]`, so that mismatch deserializes as an
 //! `Ok` document with zero entries rather than an error. What happens next
@@ -17,7 +18,8 @@
 //!
 //! Either way the mismatch is a bug to avoid, not to rely on. The kernel is fed
 //! hosts text parsed by [`crate::parse_hosts`]; this model exists for the JSON
-//! documents that do match it (the built-in set, and `/rules` while it was live).
+//! documents that do match it (the built-in set, and an operator's own
+//! `--rules-url` aggregator).
 //!
 //! The document is third-party data that evolves independently of this client,
 //! so every field is optional and every scalar is accepted in more than one
