@@ -25,20 +25,23 @@ import org.json.JSONObject
  * update to fix it. Only user-added sources — the ones the app cannot know — are
  * stored.
  *
- * ## The third category: a source that is not a choice
+ * ## The source that is both the default and root's pin
  *
- * [rootSource] is neither of those. It is **defined in code like a built-in but
- * deliberately absent from [defaults]**, so it is never stored *and* never
- * offered: root mode loads it whatever [Prefs.selectedSource] says, and no screen
- * lists it as something to pick. It exists because root mode cannot work with a
- * source the user chose — see [rootSource] for the measurement — and a source
- * that is forced is not a source that should appear in a list of options.
+ * [WATT_ID] is Watt Toolkit's acceleration document (`/3`): a list that carries,
+ * per domain, the upstream a connection has to be re-originated to. It is the
+ * **default** in [defaults] and [rootSource] returns that same entry, so a fresh
+ * install and root mode load the identical document no matter what
+ * [Prefs.selectedSource] says.
  *
- * Keeping it out of [defaults] is what makes that airtight. [Prefs.selectedSource]
- * resolves against the stored list, so an id that is not in the list cannot be
- * selected, cannot be deleted, and cannot be reached by a `set rule_source`
- * command — the only way to get it is to ask for it by name, which is what the
- * service does when it starts in root mode.
+ * Root mode still does not *follow* the selection: it asks [rootSource] and gets
+ * this entry even when the user picked another source, because it is the only
+ * document that states an upstream for every name it lists — see [rootSource] for
+ * the measurement. It is also the default for the other two modes, which is a
+ * deliberate change of scope: the GitHub-only hosts files accelerated one site,
+ * while this document accelerates what Watt Toolkit itself accelerates. The
+ * difference the modes pay for it is stated in [rootSource]: the `/3` upstreams
+ * are dial names, and re-originating a name is something only the root-mode MITM
+ * can do, so the small set of `!<address>` entries (no SNI) works only there.
  *
  * ## The third kind: a source that is a file on this device
  *
@@ -171,13 +174,12 @@ data class RuleSource(
         const val HELLOGITHUB_HOSTS_ID = "hellogithub-hosts"
 
         /**
-         * The id of the source root mode is pinned to. See [rootSource].
+         * The id of Watt Toolkit's acceleration rule source.
          *
-         * Not in [defaults], so it is not a value [Prefs.selectedSource] can ever
-         * return. The id is here for [forMode] to hand back, for the settings and
-         * rules screens to recognise the pinned case, and for logs.
+         * It is the first entry in [defaults] and the document [rootSource]
+         * pins root mode to, so the same id names the default and the pin.
          */
-        const val S302_UPSTREAM_ID = "s302-upstream"
+        const val WATT_ID = "watt"
 
         /**
          * The prefix that marks an [id] — and an [identity] — as belonging to a
@@ -299,12 +301,26 @@ data class RuleSource(
 
         /**
          * The built-in sources, always in this order: the default document first,
-         * then the other selectable one. The order is the order the settings
-         * screen lists them, so the default has to be first — it is what a fresh
-         * install is already on, and anything above it would make the top row
-         * disagree with the selected radio.
+         * then the two hosts files. The order is the order the settings screen
+         * lists them, so the default has to be first — it is what a fresh install
+         * is already on, and anything above it would make the top row disagree
+         * with the selected radio.
+         *
+         * The default is Watt Toolkit's document rather than the GitHub-only hosts
+         * file it replaced: it names 846 domains instead of 40, and it is the one
+         * document every mode can load (see [rootSource] for the one limitation
+         * the non-root modes pay). The hosts files stay selectable because they are
+         * literal addresses and therefore the fallback root mode reaches for when
+         * the default endpoint is down.
          */
         fun defaults(): List<RuleSource> = listOf(
+            RuleSource(
+                id = WATT_ID,
+                label = "",
+                labelRes = R.string.rules_source_watt,
+                url = WATT_URL,
+                builtin = true,
+            ),
             RuleSource(
                 id = HELLOGITHUB_HOSTS_ID,
                 label = "",
@@ -324,8 +340,8 @@ data class RuleSource(
         )
 
         /**
-         * The document root mode is pinned to, and why it is not the one the
-         * settings screen offers.
+         * Watt Toolkit's acceleration document: the `/3` artifact of the s302
+         * substitute-upstream rule set, and the default every mode loads.
          *
          * Root mode hijacks names into a local TLS-terminating proxy — the hosts
          * file points them at [RootHelper.REDIRECT_ADDRESS] and an iptables rule
@@ -420,22 +436,17 @@ data class RuleSource(
          * do not invent a reason. Nothing is worse off either way: these domains were
          * `direct` before, and direct does not reach them.
          */
-        private const val S302_UPSTREAM_URL = "https://abhuang.dpdns.org/3"
+        private const val WATT_URL = "https://abhuang.dpdns.org/3"
 
         /**
          * The source root mode loads, whatever is selected elsewhere.
          *
-         * `builtin = true` so [parseDocument] applies the built-in entry floor: this
-         * document's size is known, and a truncated fetch must be rejected rather
-         * than start a mode that hijacks a handful of names.
+         * It is the [WATT_ID] entry from [defaults] — the same object the settings
+         * screen offers — so root mode and a fresh install can never disagree about
+         * the document. The pin is about root mode not *following* a later
+         * selection, not about hiding the source from the list.
          */
-        fun rootSource(): RuleSource = RuleSource(
-            id = S302_UPSTREAM_ID,
-            label = "",
-            labelRes = R.string.rules_source_s302_upstream,
-            url = S302_UPSTREAM_URL,
-            builtin = true,
-        )
+        fun rootSource(): RuleSource = defaults().first { it.id == WATT_ID }
 
         /**
          * The source [mode] will load: [rootSource] in root mode, [selected] in the
@@ -455,12 +466,12 @@ data class RuleSource(
         /**
          * The sources root mode tries, in order.
          *
-         * The pinned document first, because it is the only one that ships an
+         * The Watt document first, because it is the only one that ships an
          * upstream for every name it lists. It is a third-party endpoint, though,
          * and the root install cannot start at all without a document — so the
-         * selected source, then the default, are kept as fallbacks. Both are hosts
-         * documents, which already carry addresses; coverage is narrower than the
-         * pinned list, but a working mode beats a refused one.
+         * selected source, then the first other built-in, are kept as fallbacks.
+         * Both hosts files already carry literal addresses; coverage is narrower
+         * than the Watt list, but a working mode beats a refused one.
          *
          * The caller decides whether a candidate is actually *usable* (a hosts
          * file written for a desktop-side proxy resolves everything to loopback
@@ -470,7 +481,12 @@ data class RuleSource(
             val pinned = rootSource()
             val candidates = linkedSetOf(pinned)
             if (selected.id != pinned.id) candidates.add(selected)
-            defaults().firstOrNull { it.id != selected.id }?.let(candidates::add)
+            // The last resort has to be a different built-in from both the pin and
+            // the selection, or selecting a custom source would leave Watt's entry
+            // as the only candidate and lose the hosts fallback entirely.
+            defaults()
+                .firstOrNull { it.id != pinned.id && it.id != selected.id }
+                ?.let(candidates::add)
             return candidates.toList()
         }
 

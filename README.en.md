@@ -189,35 +189,46 @@ the wrong machine.**
 </picture>
 </div>
 
-A rule document is a list of "domain → known-good addresses". Two sources are built in and selectable, root mode
-has a fixed document of its own, and you can add your own:
+A rule document is a list of "domain → known-good addresses". Three sources are built in — the default is Watt
+Toolkit's acceleration rules, which root mode is pinned to — and you can add your own:
 
 | Source | Shape | Size | Used by |
 | --- | --- | --- | --- |
-| `HelloGitHub (GitHub520)` — **default** | hosts | 40 domains | VPN / proxy mode |
-| `github-hosts` — second source | hosts | 37 domains | VPN / proxy mode |
-| `s302 upstream` — built in but not selectable | `<dial name> <TAB> <original domain>` | 846 domains | **root mode only**, always loaded |
+| `Watt Toolkit` — **default** | `<dial name> <TAB> <original domain>` | 846 domains | VPN / proxy mode; **root mode, always** |
+| `HelloGitHub (GitHub520)` — first fallback | hosts | 40 domains | VPN / proxy mode; root's first fallback |
+| `github-hosts` — third source | hosts | 37 domains | VPN / proxy mode; root's second fallback |
 | Custom source / local file | any | whatever you import | VPN / proxy mode |
 
-**Three facts about the default source, stated up front:** its primary address `raw.hellogithub.com` is in Hong
-Kong and measured the lowest latency of every candidate (0.10–0.12 s); **the server expires on 2026-12-31** — the
-mirror is another endpoint of the same upstream document and downgrades "immediately unusable" to "usable but
-slower", but the primary address still has to be replaced before then; and **the licence is CC BY-NC-ND 4.0**
-(no commercial use, no derivatives). The app references the document **by URL at runtime** and does not bundle it
-into the APK.
+**Why the default changed.** It used to be HelloGitHub's GitHub520 hosts file, which covers 40 GitHub domains.
+Watt Toolkit's document covers 846 domains (Steam, GitHub, Dropbox, …) and states, per domain, **where the
+connection has to be re-originated** — it is the one document all three modes can load. The two hosts sources stay
+selectable: they carry literal addresses, and they are what root mode falls back to when the Watt endpoint is down.
 
-**The second source goes through a reverse proxy, and not for convenience.** GitHub's IPv4 addresses are
-unreachable from mainland China, and Android's `HttpURLConnection` does **not** fall back to IPv6 when the A
-record does not work ⇒ a direct fetch fails deterministically for users there. The proxy serves the document
-byte-for-byte identically; it changes the transport, not the content.
+**The price of the Watt document, stated up front.** Its upstream field is a **dial name**, and only root mode's
+MITM terminates TLS and rewrites the SNI to that name. VPN / proxy mode do not terminate TLS, so the client still
+shakes hands with the original domain; CDN edges accept that for most entries (normal CDN behaviour), but the 42
+`!<address>` entries (dial the address, **send no SNI at all**) only work in root mode. In the other two modes they
+try the rule address, fail, and fall back to direct — exactly as if the rule did not exist. **Root mode is the
+complete form of this document.**
 
-**Root mode is pinned to a document of its own, and that document never appears in the list of choices.** The
-reason is that it has to say, per domain, **where that connection should go**: root mode hijacks names into a
-local TLS-terminating proxy, and the proxy has to **re-originate** every connection it terminates. The hosts
-shape of the same rule set cannot do this — all 862 domains point at `127.0.0.1`, which is the listening address
-of s302 on its own machine, and nothing on a phone listens on port 443. What the app loads is the
-`<dial name> <TAB> <original domain>` shape: the first field is a name, so the proxy gets an address that
-resolves from the current network; `!<address>` means "dial this address and send no SNI at all".
+**Three facts about the old default still hold:** its primary address `raw.hellogithub.com` is in Hong Kong and
+measured the lowest latency of every candidate (0.10–0.12 s); **the server expires on 2026-12-31** — the mirror is
+another endpoint of the same upstream document and downgrades "immediately unusable" to "usable but slower", but
+the primary address still has to be replaced before then; and **the licence is CC BY-NC-ND 4.0** (no commercial
+use, no derivatives). The app references the document **by URL at runtime** and does not bundle it into the APK.
+
+**`github-hosts` goes through a reverse proxy, and not for convenience.** GitHub's IPv4 addresses are unreachable
+from mainland China, and Android's `HttpURLConnection` does **not** fall back to IPv6 when the A record does not
+work ⇒ a direct fetch fails deterministically for users there. The proxy serves the document byte-for-byte
+identically; it changes the transport, not the content.
+
+**Root mode is pinned to the Watt document and does not follow the picker.** The reason is that it has to say, per
+domain, **where that connection should go**: root mode hijacks names into a local TLS-terminating proxy, and the
+proxy has to **re-originate** every connection it terminates. The hosts shape of the same rule set cannot do this —
+all 862 domains point at `127.0.0.1`, which is the listening address of s302 on its own machine, and nothing on a
+phone listens on port 443. What the app loads is the `<dial name> <TAB> <original domain>` shape: the first field
+is a name, so the proxy gets an address that resolves from the current network; `!<address>` means "dial this
+address and send no SNI at all".
 
 The rest is management surface: three levels of drill-down (**group → domain → address**), search across domain /
 address / group name, per-group switches with all-on / all-off, and rule hot-replacement that does not interrupt
@@ -424,8 +435,8 @@ yourself. Downloading, installing or using this project means accepting that not
 
 ## Acknowledgements
 
-- [BeyondDimension/SteamTools](https://github.com/BeyondDimension/SteamTools) (Watt Toolkit) — a reference for the proxy design.
-- [521xueweihan/GitHub520](https://github.com/521xueweihan/GitHub520) — the default rule source (HelloGitHub).
+- [BeyondDimension/SteamTools](https://github.com/BeyondDimension/SteamTools) (Watt Toolkit) — a reference for the proxy design, and the origin of the default rule source.
+- [521xueweihan/GitHub520](https://github.com/521xueweihan/GitHub520) — the fallback rule source (HelloGitHub).
 - [maxiaof/github-hosts](https://github.com/maxiaof/github-hosts) — the optional rule source.
 - [smoltcp](https://github.com/smoltcp-rs/smoltcp) — the userspace TCP/IP stack.
 - [Kyant0/AndroidLiquidGlass](https://github.com/Kyant0/AndroidLiquidGlass) (published on Maven as

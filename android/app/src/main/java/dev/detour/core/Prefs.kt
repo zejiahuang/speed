@@ -40,7 +40,7 @@ class Prefs internal constructor(private val store: SharedPreferences) {
         private set
 
     /** Which source is selected, by id. */
-    var ruleSourceId by mutableStateOf(store.getString(KEY_RULE_SOURCE_ID, RuleSource.HELLOGITHUB_HOSTS_ID) ?: RuleSource.HELLOGITHUB_HOSTS_ID)
+    var ruleSourceId by mutableStateOf(store.getString(KEY_RULE_SOURCE_ID, RuleSource.WATT_ID) ?: RuleSource.WATT_ID)
         private set
 
     /**
@@ -1082,7 +1082,7 @@ class Prefs internal constructor(private val store: SharedPreferences) {
             // before repairing itself. The flag repairs it on the first load.
             edit {
                 putString(KEY_RULE_SOURCES, RuleSource.encode(RuleSource.defaults()))
-                putString(KEY_RULE_SOURCE_ID, RuleSource.HELLOGITHUB_HOSTS_ID)
+                putString(KEY_RULE_SOURCE_ID, RuleSource.WATT_ID)
                 putBoolean(KEY_RULES_DIRTY, true)
                 remove("rule_source")
             }
@@ -1091,7 +1091,7 @@ class Prefs internal constructor(private val store: SharedPreferences) {
             // upgrade process would still be holding the old id and would stamp
             // the new cache with it.
             ruleSources = RuleSource.defaults()
-            ruleSourceId = RuleSource.HELLOGITHUB_HOSTS_ID
+            ruleSourceId = RuleSource.WATT_ID
             rulesCacheDirty = true
         }
 
@@ -1212,6 +1212,39 @@ class Prefs internal constructor(private val store: SharedPreferences) {
             // `migrate()`, so without this the process performing the upgrade
             // would keep the value it had already read for its whole life.
             glassEnabled = legacyGlass
+        }
+
+        if (version < 10) {
+            // The default source moved from HelloGitHub's GitHub520 hosts file to
+            // Watt Toolkit's acceleration document (`/3`).
+            //
+            // This is v8's trap again, in the same shape: `SharedPreferences`
+            // returns a stored id over the new initialiser, so changing the default
+            // without rewriting the stored value takes effect nowhere the app has
+            // already run. Only the exact old default is rewritten — every other id
+            // is left alone, because it was chosen rather than inherited.
+            //
+            // As in v8, a stored `hellogithub-hosts` is ambiguous between "never
+            // touched it" and "picked the default by hand". Rewriting it is still
+            // the right call: before this change HelloGitHub *was* the default, so
+            // treating it as the default is the only reading that both makes the
+            // change land and cannot misread a deliberate choice of something else.
+            // The source stays selectable, so anyone who wants it back can say so.
+            //
+            // The cache is deliberately **not** marked dirty, for v8's reason:
+            // `RulesRepository.load` compares the sidecar identity and refetches
+            // when it differs, so no flag is needed to make the swap take effect
+            // online. Keeping the old file is what leaves an offline upgrade with
+            // a usable document — the refusal can then name "switch back to
+            // HelloGitHub" as a remedy that actually works.
+            if (store.getString(KEY_RULE_SOURCE_ID, null) == RuleSource.HELLOGITHUB_HOSTS_ID) {
+                edit { putString(KEY_RULE_SOURCE_ID, RuleSource.WATT_ID) }
+                // The in-memory half, for the reason versions 5, 7, 8 and 9 all
+                // assign it: `of()` reads the properties from the store *before*
+                // calling `migrate()`, so without this the upgrading process would
+                // keep the old id for its whole life and stamp the cache with it.
+                ruleSourceId = RuleSource.WATT_ID
+            }
         }
 
         if (version < CURRENT_VERSION) {
@@ -1532,10 +1565,10 @@ class Prefs internal constructor(private val store: SharedPreferences) {
         // so `encode` writes the (empty) custom list, and the selection goes back
         // to the built-in default.
         ruleSources = RuleSource.defaults()
-        ruleSourceId = RuleSource.HELLOGITHUB_HOSTS_ID
+        ruleSourceId = RuleSource.WATT_ID
         edit {
             putString(KEY_RULE_SOURCES, RuleSource.encode(RuleSource.defaults()))
-            putString(KEY_RULE_SOURCE_ID, RuleSource.HELLOGITHUB_HOSTS_ID)
+            putString(KEY_RULE_SOURCE_ID, RuleSource.WATT_ID)
         }
 
         // Stamping the current version here only stops `migrate()` from running
@@ -1899,7 +1932,7 @@ class Prefs internal constructor(private val store: SharedPreferences) {
          * have to read the same number. A second copy over there would be a copy
          * that drifts the first time this one is bumped.
          */
-        const val CURRENT_VERSION = 9
+        const val CURRENT_VERSION = 10
         private const val KEY_THEME_COLOR = "theme_color"
         private const val KEY_CORNER_STYLE = "corner_style"
 

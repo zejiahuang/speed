@@ -81,7 +81,7 @@ EN: dict[str, str] = {
     "rules_source": "Source",
     "rules_source_github_hosts": "github-hosts",
     "rules_source_hellogithub": "HelloGitHub (GitHub520)",
-    "rules_source_s302_upstream": "s302 substitute upstreams",
+    "rules_source_watt": "Watt Toolkit",
     "rules_source_root_pinned": "Root mode is pinned to this source; switch to VPN or proxy mode to choose another",
     "rules_add_source": "Add a custom source",
     "rules_source_name": "Name (optional)",

@@ -80,18 +80,17 @@
          order of RuleSource.defaults() and the selected radio, not by a "默认"
          suffix on the label. -->
     <string name="rules_source_github_hosts">github-hosts</string>
-    <!-- The default document, 521xueweihan/GitHub520 served by HelloGitHub.
-         It is a different document from github-hosts, so the name has to say
-         which one: "HelloGitHub" alone would not tell the two apart. -->
+    <!-- The GitHub520 document, served by HelloGitHub. It is a different document
+         from github-hosts, so the name has to say which one: "HelloGitHub" alone
+         would not tell the two apart. It was the default before the Watt document
+         took that place and is still the first fallback root mode tries. -->
     <string name="rules_source_hellogithub">HelloGitHub (GitHub520)</string>
-    <!-- Root mode's fixed source. It is not offered as a choice, so this name is
-         only ever a label: the settings row that replaces the source picker in
-         root mode, and the "which document am I running" line on the home and
-         about screens. The wording names the *shape* of the document (a list of
-         substitute upstreams) rather than its publisher, because the publisher is
-         this deployment's own host and a name that says "s302" alone would read
-         like the retired hosts document that every address of is 127.0.0.1. -->
-    <string name="rules_source_s302_upstream">s302 substitute upstreams</string>
+    <!-- The default source and root mode's pinned one: Watt Toolkit's acceleration
+         document (the `/3` substitute-upstream list). Named after the product the
+         document comes from, because that is what a user recognises; "s302" alone
+         names the endpoint, not the rules, and reads like the retired hosts file
+         whose every address was 127.0.0.1. -->
+    <string name="rules_source_watt">Watt Toolkit</string>
     <!-- Shown in root mode in place of the source picker. States the fact and the
          way out: the mode is what fixes the source, so switching modes is the
          only thing that changes it. -->

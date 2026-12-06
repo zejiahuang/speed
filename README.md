@@ -168,24 +168,34 @@ Root 模式换掉了这个前提——它在本机以中间人身份终结 TLS�
 </picture>
 </div>
 
-规则文档就是一份「域名 → 已知可用地址」的清单。内置两个可选源，Root 模式另有一份固定文档，你也可以添加自己的：
+规则文档就是一份「域名 → 已知可用地址」的清单。内置三个源，默认是 Watt Toolkit 的加速规则，Root 模式固定用它；你也可以添加自己的：
 
 | 来源 | 形态 | 规模 | 谁在用 |
 | --- | --- | --- | --- |
-| `HelloGitHub（GitHub520）` —— **默认** | hosts | 40 个域名 | VPN / 代理模式 |
-| `github-hosts` —— 第二源 | hosts | 37 个域名 | VPN / 代理模式 |
-| `s302 替代上游` —— 内置但不可选 | `<拨号名> <TAB> <原域名>` | 846 个域名 | **仅 Root 模式**，固定加载 |
+| `Watt Toolkit` —— **默认** | `<拨号名> <TAB> <原域名>` | 846 个域名 | VPN / 代理模式；**Root 模式固定加载** |
+| `HelloGitHub（GitHub520）` —— 备用 | hosts | 40 个域名 | VPN / 代理模式；Root 的回退源 |
+| `github-hosts` —— 第三源 | hosts | 37 个域名 | VPN / 代理模式；Root 的回退源 |
 | 自定义源 / 本地文件 | 任意 | 你导入的 | VPN / 代理模式 |
 
-**默认源有三个事实要先说：** 主地址 `raw.hellogithub.com` 在香港，实测延迟最低（0.10–0.12s）；
+**默认源为什么换了。** 原来的默认是 HelloGitHub 的 GitHub520 hosts 文件，只覆盖 40 个 GitHub 域名；
+Watt Toolkit 这份文档覆盖 846 个域名（Steam、GitHub、Dropbox 等），而且逐域名给出了「连接该重新发到哪」，
+是唯一一份三种模式都能加载的文档。两个 hosts 源仍然可选：它们给的是字面地址，也是 Watt 端点不可达时
+Root 模式按顺序回退的候选。
+
+**Watt 文档的代价要先说清。** 它的上游字段是**拨号名**，只有 Root 模式的 MITM 会终结 TLS 并把 SNI 换成
+拨号名；VPN / 代理模式不终结 TLS，客户端仍用原域名握手。绝大多数 CDN 边缘接受原域名（正常 CDN 行为），
+但 42 个 `!<地址>`（拨地址、**不发 SNI**）条目只在 Root 模式生效，其余两种模式下它们会先尝试规则地址、
+失败后回落直连——和没有这些规则时一样。**Root 模式是这份文档的完整形态。**
+
+**旧的默认源有三个事实仍然成立：** 主地址 `raw.hellogithub.com` 在香港，实测延迟最低（0.10–0.12s）；
 **服务器 2026-12-31 到期**——镜像取的是同一份上游文档的另一个端点，能把「立刻不可用」降级成「降速可用」，
 但到期前需要换掉主地址；**许可为 CC BY-NC-ND 4.0**（禁商用、禁演绎）。应用只按 URL 在运行时引用该文档，
 不打包进安装包。
 
-**第二个源走反代，不是图方便。** GitHub 的 IPv4 在大陆不可达，而 Android 的 `HttpURLConnection`
+**`github-hosts` 走反代，不是图方便。** GitHub 的 IPv4 在大陆不可达，而 Android 的 `HttpURLConnection`
 不会在 A 记录不通时回落 IPv6 ⇒ 直连对国内用户是确定性失败。反代提供逐字节相同的文档，换的是传输，不是内容。
 
-**Root 模式固定用它自己的那份文档，而且不出现在可选列表里。** 原因是它必须逐域名说清「这条连接该去哪里」：
+**Root 模式固定用 Watt 文档，不跟随设置页的选择。** 原因是它必须逐域名说清「这条连接该去哪里」：
 root 模式把域名劫持到本机终结 TLS 的代理，代理要**重新发起**每一条连接。同一套规则的 hosts 形态做不到
 这件事——862 个域名全部指向 `127.0.0.1`，那是 s302 自己机器上的监听地址，而手机上 443 端口没有进程在监听。
 应用加载的是 `<拨号名> <TAB> <原域名>` 形态：第一个字段是名字，代理因此拿到一个能从当前网络解析的地址；
@@ -373,8 +383,8 @@ GNU General Public License v3.0，见 [LICENSE](LICENSE)。
 ## 致谢
 
 - [BeyondDimension/SteamTools](https://github.com/BeyondDimension/SteamTools)（Watt Toolkit）——
-  代理设计的参考。
-- [521xueweihan/GitHub520](https://github.com/521xueweihan/GitHub520) —— 默认规则源（HelloGitHub）。
+  代理设计的参考，也是默认规则源的来源。
+- [521xueweihan/GitHub520](https://github.com/521xueweihan/GitHub520) —— 备用规则源（HelloGitHub）。
 - [maxiaof/github-hosts](https://github.com/maxiaof/github-hosts) —— 可选规则源。
 - [smoltcp](https://github.com/smoltcp-rs/smoltcp) —— 用户态 TCP/IP 协议栈。
 - [Kyant0/AndroidLiquidGlass](https://github.com/Kyant0/AndroidLiquidGlass)（发布在 Maven 上的坐标是

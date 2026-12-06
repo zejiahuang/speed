@@ -6,25 +6,21 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
- * Which source each mode loads, and the two properties of the pinned one that make
- * it a pin rather than a default.
+ * Which source each mode loads, and the property that makes the pinned one a pin
+ * rather than a selection.
  *
  * **Why this is a unit test and not a device measurement.** [RuleSource.forMode] is
  * a pure function of an enum and a value, so nothing about it needs an emulator. The
  * behaviour it decides, however, is only observable on a device: whether the pinned
  * document's names actually reach an origin is a network question and is measured
  * separately. What is testable here is the *routing* — that root mode ignores the
- * selection, that the other two modes do not, and that the pinned source cannot be
- * selected by accident.
+ * selection and that the other two modes do not.
  *
- * The last of those is the one worth a test. The pinned source is deliberately
- * absent from [RuleSource.defaults], and [Prefs.selectedSource] resolves the stored
- * id against that list — so the absence is not a cosmetic choice, it is what makes
- * the source unreachable from the settings screen and from `set rule_source`. If
- * someone later adds it to `defaults()` for convenience, root mode would keep
- * working and the *other* modes would silently gain a source whose behaviour there
- * has never been measured. That failure is invisible on screen, which is why it is
- * pinned here.
+ * The pinned source is also the default now, and that is a property worth pinning
+ * here: root mode asks [RuleSource.rootSource], a fresh install selects
+ * [RuleSource.defaults]'s first entry, and the two must be the same document. If a
+ * later edit changed one without the other, root mode would silently keep running a
+ * document the settings screen no longer shows.
  */
 class RuleSourceModeTest {
 
@@ -55,7 +51,7 @@ class RuleSourceModeTest {
     @Test
     fun rootModeIgnoresTheSelection() {
         val pinned = RuleSource.forMode(KernelState.Mode.ROOT, helloGithub())
-        assertEquals(RuleSource.S302_UPSTREAM_ID, pinned.id)
+        assertEquals(RuleSource.WATT_ID, pinned.id)
         assertFalse(
             "root mode must not fall through to the selected source",
             pinned.id == RuleSource.HELLOGITHUB_HOSTS_ID,
@@ -75,12 +71,13 @@ class RuleSourceModeTest {
     }
 
     @Test
-    fun thePinnedSourceIsNotInTheSelectableList() {
-        // See the class comment: this is the property, not the id.
-        assertTrue(
-            "the pinned source must not be offered as a choice",
-            RuleSource.defaults().none { it.id == RuleSource.S302_UPSTREAM_ID },
-        )
+    fun thePinnedSourceIsTheDefaultEntry() {
+        // The document root mode runs and the document a fresh install selects are
+        // the same object. Root still ignores the *selection*, but it must not be a
+        // second, invisible copy of the source that can drift from the listed one.
+        val default = RuleSource.defaults().first()
+        assertEquals(RuleSource.WATT_ID, default.id)
+        assertEquals(default, RuleSource.rootSource())
     }
 
     @Test
@@ -123,7 +120,7 @@ class RuleSourceModeTest {
         val ids = RuleSource.rootCandidates(selected).map { it.id }
         assertEquals(
             listOf(
-                RuleSource.S302_UPSTREAM_ID,
+                RuleSource.WATT_ID,
                 RuleSource.GITHUB_HOSTS_ID,
                 RuleSource.HELLOGITHUB_HOSTS_ID,
             ),
@@ -137,7 +134,7 @@ class RuleSourceModeTest {
         val custom = helloGithub().copy(id = "custom", url = "https://example.com/rules")
         val ids = RuleSource.rootCandidates(custom).map { it.id }
         assertEquals(
-            listOf(RuleSource.S302_UPSTREAM_ID, "custom", RuleSource.HELLOGITHUB_HOSTS_ID),
+            listOf(RuleSource.WATT_ID, "custom", RuleSource.HELLOGITHUB_HOSTS_ID),
             ids,
         )
     }
