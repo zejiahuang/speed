@@ -11,16 +11,12 @@ use watt_stack::DestinationOverride;
 ///
 /// An empty `rules_url` means "there is no JSON endpoint to refresh from": the
 /// JSON lane then contributes only the on-disk cache or the compiled-in
-/// [`watt_rules::BUILTIN_RULES_JSON`]. That is the honest default because the
-/// upstream retired the only endpoint that served this shape (`/rules` now
-/// returns an nginx 404) and no public replacement does — `/1` and `/2` serve
-/// *hosts text*, and their `?format=json` is a different schema
-/// (`{"entries":[{"ip":..,"domain":..}]}`) that [`watt_rules::parse_document`]
-/// cannot read. Pointing this constant at `/rules` would ship a 404; pointing it
-/// at `/1?format=json` would ship a download that fails every six hours. An
-/// operator who runs their own upstream rule aggregator emitting the `groups`
-/// shape passes `--rules-url https://their-host/rules` and the JSON lane works
-/// again.
+/// [`watt_rules::BUILTIN_RULES_JSON`]. That is the honest default because no
+/// public endpoint serves the `groups` shape. The previous aggregator at
+/// `abhuang.dpdns.org` has no DNS record at all any more, and the document the
+/// daemon ships against ([`DEFAULT_HOSTS_URLS`]) is hosts text, not JSON. An
+/// operator who runs their own rule aggregator emitting the `groups` shape
+/// passes `--rules-url https://their-host/rules` and the JSON lane works again.
 ///
 /// `Options::parse` skips the JSON refresh when this is empty (see `run`), so an
 /// empty default does not produce a fetch of the empty string.
@@ -28,41 +24,35 @@ pub const DEFAULT_RULES_URL: &str = "";
 
 /// The live rule source used when nothing else is configured.
 ///
-/// **`/1` only — deliberately.** `/1` is UsbEAm host records: 5225 domains and
-/// 15952 addresses, none of them a loopback placeholder the way `/2`'s are.
-/// "Real" means *routable*, not *working*: the source also carries 19 `0.0.0.0`
-/// rows (e.g. `ap-gae2.spotify.com`), which the hosts parser drops as blocklist
-/// rows (`hosts.rs`, `is_unspecified`), and sampled 2026-09-26 only about 7 in
-/// 10 domains had any address that passed both TCP reachability and a
-/// certificate check for its own name — so "every domain it names is dialable"
-/// would be too strong.
+/// This is the Watt Toolkit accelerator list committed in this repository as
+/// `rules/watt.txt`. It replaced the retired `abhuang.dpdns.org` aggregator,
+/// whose hostname no longer has any DNS record: every default that still pointed
+/// there produced a fetch that could never succeed. The snapshot is regenerated
+/// by `tools/make-watt-rules.py` from a SteamTools release, so it has no
+/// third-party availability to depend on beyond the URL below.
 ///
-/// `/2` is the Steamcommunity 302 hijack block: 862 domains whose addresses are
-/// **all `127.0.0.1`**. In the world of the upstream aggregator that produced
-/// this block, that address is meaningful — there a local reverse proxy listens
-/// on loopback and the hijack points traffic at it. In *this* kernel it is not:
-/// `Planner::can_relay` (`watt-stack`, planner.rs) returns false for a
-/// non-overridden loopback target, and `tcp.rs` answers such a flow with
-/// `socket.abort()` and a RST (`tcp_flows_rejected`). So folding `/2` in does not
-/// *add* domains — it **breaks** them: measured, the
-/// merged set is 5905 domains, 5230 hold a real address, and **675 are
-/// loopback-only, every one of them `/2`-only**. Those 675 would otherwise be
-/// unmatched and go **direct and work**; carrying `/2` turns each into a refusal.
+/// The document is hosts text, one rule per line, `<upstream> <TAB> <domain>`.
+/// Most rows name an upstream **dial name** rather than an address — 82 of the
+/// 100 in the snapshot — which `run` re-resolves on the same cadence as the
+/// Android root mode. The rest are literal addresses. None are loopback
+/// placeholders, so the old `/2` problem does not apply: a loopback target is
+/// still rejected by `Planner::can_relay` (`watt-stack`, planner.rs), but the
+/// default set contains nothing for that guard to reject.
 ///
-/// That is why the default is `/1` alone, and why this is not the "merge both
-/// sources" rule the JSON era used. An operator who *does* run a reverse proxy on
-/// loopback can add it explicitly:
+/// The URL is a GitHub raw file reached through the same proxy the app's
+/// `RuleSource` uses first, so a bare daemon run and a fresh app install load
+/// the identical document. An operator who prefers jsDelivr or a local checkout
+/// can name it explicitly:
 ///
 /// ```text
-/// watt-daemon --hosts-url https://abhuang.dpdns.org/2
+/// watt-daemon --hosts-url https://fastly.jsdelivr.net/gh/zejiahuang/speed@main/rules/watt.txt
 /// ```
-///
-/// The app makes the same call (`RulesRepository`'s `merged` is `/1` only); the
-/// daemon and the app must agree on what "default rules" means.
 ///
 /// These are hosts text, fetched through the same `--hosts-url` path as any
 /// other hosts source, and therefore also the reason `rules_url` can be empty.
-pub const DEFAULT_HOSTS_URLS: &[&str] = &["https://abhuang.dpdns.org/1"];
+pub const DEFAULT_HOSTS_URLS: &[&str] = &[
+    "https://gh-proxy.com/https://raw.githubusercontent.com/zejiahuang/speed/main/rules/watt.txt",
+];
 
 /// Default refresh age. Six hours is frequent enough that a rule added upstream
 /// is picked up the same day, and rare enough that a phone on a metered
@@ -119,7 +109,7 @@ pub struct Options {
 
     /// A local hosts file to compile as a source document.
     ///
-    /// This is the form the live endpoint serves (see [`DEFAULT_HOSTS_URLS`]).
+    /// This is the form the default endpoint serves (see [`DEFAULT_HOSTS_URLS`]).
     /// Naming a file drops the default network source (a pinned run must not
     /// also phone home); an explicit `--hosts-url` alongside it is honoured and
     /// the file is added on top. Pass `--offline` to fetch nothing.
@@ -128,11 +118,11 @@ pub struct Options {
     /// Hosts sources to download once at startup and compile.
     ///
     /// A list, not a single URL, so an operator can name more than one source
-    /// (e.g. `/1` plus the loopback hijack block for a setup that runs a reverse
-    /// proxy). Repeating `--hosts-url` appends rather than replacing (the
-    /// opposite of `--rules-url`, which is last-wins). Defaults to
-    /// [`DEFAULT_HOSTS_URLS`], which is `/1` alone — see that constant for why
-    /// `/2` is not a default.
+    /// (e.g. the Watt snapshot plus another hosts list of their own). Repeating
+    /// `--hosts-url` appends rather than replacing (the opposite of
+    /// `--rules-url`, which is last-wins). Defaults to [`DEFAULT_HOSTS_URLS`],
+    /// the Watt Toolkit snapshot — see that constant for why the retired
+    /// aggregator's endpoints are not defaults.
     ///
     /// One shot rather than cached-and-refreshed: a hosts file is a flat address
     /// list with no version negotiation, so there is nothing to compare a cached
@@ -540,17 +530,18 @@ mod tests {
     #[test]
     fn no_default_source_is_the_loopback_hijack_block() {
         // Anti-regression guard for a mistake that type-checks and looks helpful:
-        // adding `/2` (the Steamcommunity 302 block) to the defaults. Every one
-        // of its 862 addresses is `127.0.0.1`, and `Planner::can_relay` refuses a
-        // non-overridden loopback target, so a domain that /2 names *only* is
-        // reset rather than sent direct. Measured: 675 merged domains are
-        // loopback-only and all 675 are /2-only. The URL is named explicitly here
-        // so this test fails the day someone adds it back to `DEFAULT_HOSTS_URLS`.
+        // adding the old `/2` (Steamcommunity 302) block to the defaults. Every
+        // one of its 862 addresses was `127.0.0.1`, and `Planner::can_relay`
+        // refuses a non-overridden loopback target, so a domain that block named
+        // *only* was reset rather than sent direct — 675 merged domains, all of
+        // them `/2`-only. The document is gone, but the shape is still worth
+        // guarding against, and the URL is named explicitly so this test fails
+        // if it comes back.
         assert!(
             !DEFAULT_HOSTS_URLS
                 .iter()
                 .any(|url| url.ends_with("/2") || url.contains("/2?")),
-            "the S302 hijack block must not be a default source: {:?}",
+            "a loopback-only hijack block must not be a default source: {:?}",
             DEFAULT_HOSTS_URLS
         );
         // And the parse path inherits it.

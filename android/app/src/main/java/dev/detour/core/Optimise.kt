@@ -51,13 +51,12 @@ import javax.net.ssl.X509TrustManager
  * Two things, and they answer different questions.
  *
  * **A TCP connect, for every candidate.** It is cheap enough to do for all of
- * them (the s302-sourced document carries ~3000), needs no certificate handling,
- * and answers "is this address alive from here, and how far away is it". TLS
- * handshake time is *not* measured — the kernel's certificate pre-check already
- * decides whether an address may be used at all, and a candidate that fails it is
- * dropped there, not here. Throughput is not measured either: s302's rate-limited
- * download test is the reference for that, and it costs orders of magnitude more
- * per candidate.
+ * them (a large hosts document can carry thousands), needs no certificate
+ * handling, and answers "is this address alive from here, and how far away is
+ * it". TLS handshake time is *not* measured — the kernel's certificate pre-check
+ * already decides whether an address may be used at all, and a candidate that
+ * fails it is dropped there, not here. Throughput is not measured either: a
+ * rate-limited download test costs orders of magnitude more per candidate.
  *
  * **An HTTP GET, for the candidate that would win.** A live address is not the
  * same thing as an address that serves the name. Measured on the device: one
@@ -139,9 +138,9 @@ object Optimise {
      *
      * The pass is I/O bound and the emulator this was developed on has two cores,
      * so the number is about not opening thousands of sockets at once rather than
-     * about saturating a link. 32 keeps the whole pass under a minute on the
-     * s302-sourced document while staying well inside the process's descriptor
-     * budget (measured: 32768).
+     * about saturating a link. 32 keeps the whole pass under a minute on a
+     * document with thousands of candidates while staying well inside the
+     * process's descriptor budget (measured: 32768).
      */
     private const val CONCURRENCY = 32
 

@@ -436,9 +436,9 @@ fn refresh_now(
 /// The network fetcher is chosen when **either** the rules URL or any hosts URL
 /// carries a scheme. Keying only off `rules_url` would break the default run: the
 /// default `rules_url` is empty (see `DEFAULT_RULES_URL`) while the default hosts
-/// URLs are `https://…`, so a `rules_url`-only check would hand the hosts URLs to
-/// [`FileFetcher`], which would try to open `https://abhuang.dpdns.org/1` as a
-/// local path and fail. The open handlers cover both cases.
+/// URL is `https://…` (the Watt snapshot), so a `rules_url`-only check would hand
+/// that URL to [`FileFetcher`], which would try to open it as a local path and
+/// fail. The open handlers cover both cases.
 fn pick_fetcher(options: &Options) -> Box<dyn Fetcher> {
     let wants_network = options.rules_url.contains("://")
         || options.hosts_url.iter().any(|url| url.contains("://"));

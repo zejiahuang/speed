@@ -15,33 +15,22 @@
 //! upstream author's ordering is respected rather than being shuffled by an
 //! arbitrary constant.
 //!
-//! ## There is real ranking room now, and what that changed
+//! ## Where the ranking still matters
 //!
-//! An earlier version of this comment justified the "single candidate" special
-//! case with "the rule source averages barely one address per domain". That was
-//! measured against a source that no longer exists. Re-measured 2026-09-26
-//! against the live `/1` (UsbEAm host records, host text, `#` comments and
-//! loopback addresses skipped):
+//! This ordering was written when the default source was a hosts document
+//! averaging three addresses per domain. The current default is the Watt
+//! Toolkit snapshot (`rules/watt.txt`): 100 rules, 82 of them naming a single
+//! dial name that is re-resolved at runtime, so most entries offer no
+//! alternatives to rank at all. The selector is kept because nothing in it is
+//! specific to that document — a custom source, or a dial name whose DNS answer
+//! carries several addresses, still benefits from trying a measured-good
+//! address first. The earlier version of this comment cited measurements of a
+//! source that no longer exists; they are omitted rather than kept as if they
+//! still described the default.
 //!
-//! | metric | old claim | measured 2026-09-26 |
-//! |---|---:|---:|
-//! | domains | 2879 | **5225** |
-//! | addresses | ~2900 | **15952** |
-//! | average addresses per domain | 1.03 | **3.05** |
-//! | domains with more than one address | 79 (2.7%) | **5225 (100%)** |
-//!
-//! Every domain has more than one address, so ranking is no longer the
-//! bottleneck: the selector has room to sort. Roughly 3 in 10 sampled domains
-//! (25 sampled; 18/25 = 72% usable on one run, 17/25 = 68% on an independent
-//! re-sample) still have **no usable address at all**, and the failures split
-//! into three kinds that must not be conflated — a certificate mismatch (the
-//! address connects but its chain does not cover the domain), a refusal
-//! (connection refused / reset / EOF) and a timeout. Ranking can only reorder
-//! addresses that exist; it cannot turn a wrong address into a working one.
-//!
-//! To re-measure: fetch `https://abhuang.dpdns.org/1`, skip `#` lines and
-//! loopback rows, and count distinct final fields and rows; for the usability
-//! figure, sample 25 domains and test each address with
+//! To re-measure against a hosts document: skip `#` lines and loopback rows,
+//! count distinct final fields and rows; for the usability figure, sample 25
+//! domains and test each address with
 //! `connect(ip, 443)` + `ssl.wrap_socket(server_hostname = domain)`.
 
 use std::collections::{HashMap, HashSet};
