@@ -82,13 +82,12 @@
     <string name="rules_source_github_hosts">github-hosts</string>
     <!-- The GitHub520 document, served by HelloGitHub. It is a different document
          from github-hosts, so the name has to say which one: "HelloGitHub" alone
-         would not tell the two apart. It was the default before the Watt document
-         took that place and is still the first fallback root mode tries. -->
+         would not tell the two apart. It is optional for VPN / proxy modes and
+         remains a fallback candidate for root mode. -->
     <string name="rules_source_hellogithub">HelloGitHub（GitHub520）</string>
-    <!-- The default source and root mode's pinned one: Watt Toolkit's accelerator
-         list, a snapshot committed as `rules/watt.txt`. Named after the product the
-         list comes from, because that is what a user recognises; the old name named
-         a transport host that no longer resolves. -->
+    <!-- Root mode's pinned source and a selectable VPN / proxy source: Watt Toolkit's
+         accelerator list, a snapshot committed as `rules/watt.txt`. Named after the
+         product the list comes from, because that is what a user recognises. -->
     <string name="rules_source_watt">Watt Toolkit</string>
     <!-- Shown in root mode in place of the source picker. States the fact and the
          way out: the mode is what fixes the source, so switching modes is the
@@ -785,6 +784,7 @@
     <string name="err_root_no_upstream">规则来源 %1$s 没有可用的上游地址，不能用于 Root 模式。</string>
     <string name="err_root_no_source">Root 模式没有可用的规则来源：固定的替代上游已不可达，备用来源也无法提供上游地址。</string>
     <string name="log_root_source_fallback">Root 规则的固定来源 %1$s 不可用，改用 %2$s</string>
+    <string name="log_root_restore_failed">Root 清理尚未完成，DNS 应答器保持运行并将重试：%1$s</string>
     <string name="error_hint_foreground">系统拒绝了后台运行：在系统设置里允许 speed 后台运行（关闭省电限制），再试一次。</string>
     <string name="error_hint_root_unavailable">拿不到 root 权限：在 root 管理应用里允许 speed，再选一次 Root 模式。</string>
     <string name="error_hint_root_install">root 接管没装成：报告里记着失败在第几步。hosts 不可写、或被拒绝的命令，都会是这个样子。</string>

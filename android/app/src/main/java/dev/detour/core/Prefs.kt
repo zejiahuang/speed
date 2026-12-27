@@ -18,8 +18,9 @@ import org.json.JSONObject
  * once per session or on a toggle, so the extra machinery would buy nothing. The
  * properties are Compose state so a screen can read them directly.
  *
- * The defaults are the ones a first run should have, not the ones that are
- * easiest: rules come from the built-in HelloGitHub source, dynamic colour is
+     * The defaults are the ones a first run should have, not the ones that are
+     * easiest: rules come from the built-in Mulan-licensed GitHub hosts source,
+     * dynamic colour is
  * on because the device's own palette is what Material You is for, and the
  * developer view is off because most people do not want a cooling counter on
  * their home screen.
@@ -40,7 +41,7 @@ class Prefs internal constructor(private val store: SharedPreferences) {
         private set
 
     /** Which source is selected, by id. */
-    var ruleSourceId by mutableStateOf(store.getString(KEY_RULE_SOURCE_ID, RuleSource.WATT_ID) ?: RuleSource.WATT_ID)
+    var ruleSourceId by mutableStateOf(store.getString(KEY_RULE_SOURCE_ID, DEFAULT_RULE_SOURCE_ID) ?: DEFAULT_RULE_SOURCE_ID)
         private set
 
     /**
@@ -1247,6 +1248,21 @@ class Prefs internal constructor(private val store: SharedPreferences) {
             }
         }
 
+        if (version < 11) {
+            // Version 10 made Watt the default. Version 11 moves the VPN/proxy
+            // default to the maintained Mulan-licensed github-hosts document,
+            // because the Watt snapshot does not own github.com, api.github.com,
+            // raw.githubusercontent.com, objects.githubusercontent.com or
+            // codeload.github.com. A stored Watt id is ambiguous between an
+            // inherited default and a deliberate choice made after v10; treating
+            // it as the old default repairs existing installs, while Watt remains
+            // selectable from the source picker after the upgrade.
+            if (store.getString(KEY_RULE_SOURCE_ID, null) == RuleSource.WATT_ID) {
+                edit { putString(KEY_RULE_SOURCE_ID, DEFAULT_RULE_SOURCE_ID) }
+                ruleSourceId = DEFAULT_RULE_SOURCE_ID
+            }
+        }
+
         if (version < CURRENT_VERSION) {
             edit { putInt(KEY_VERSION, CURRENT_VERSION) }
         }
@@ -1565,10 +1581,10 @@ class Prefs internal constructor(private val store: SharedPreferences) {
         // so `encode` writes the (empty) custom list, and the selection goes back
         // to the built-in default.
         ruleSources = RuleSource.defaults()
-        ruleSourceId = RuleSource.WATT_ID
+        ruleSourceId = DEFAULT_RULE_SOURCE_ID
         edit {
             putString(KEY_RULE_SOURCES, RuleSource.encode(RuleSource.defaults()))
-            putString(KEY_RULE_SOURCE_ID, RuleSource.WATT_ID)
+            putString(KEY_RULE_SOURCE_ID, DEFAULT_RULE_SOURCE_ID)
         }
 
         // Stamping the current version here only stops `migrate()` from running
@@ -1925,6 +1941,10 @@ class Prefs internal constructor(private val store: SharedPreferences) {
          * every other id is left alone. 9: the two glass switches are merged into
          * `glass_enabled`, with "either half was on" carried forward, and the two
          * old keys plus the retired tier key `glass_effect` are deleted.
+         * 10: the default source moved from HelloGitHub to Watt. 11: the default
+         * for VPN/proxy moved from Watt to `github-hosts`, because Watt's dial
+         * names left common GitHub hosts unmatched; a stored Watt from v10 is
+         * carried forward while root mode keeps its separate Watt pin.
          *
          * Public rather than private because it is also the `version` field of the
          * settings-export document: `SettingsBackup` stamps it on export and
@@ -1932,7 +1952,8 @@ class Prefs internal constructor(private val store: SharedPreferences) {
          * have to read the same number. A second copy over there would be a copy
          * that drifts the first time this one is bumped.
          */
-        const val CURRENT_VERSION = 10
+        private const val DEFAULT_RULE_SOURCE_ID = RuleSource.GITHUB_HOSTS_ID
+        const val CURRENT_VERSION = 11
         private const val KEY_THEME_COLOR = "theme_color"
         private const val KEY_CORNER_STYLE = "corner_style"
 

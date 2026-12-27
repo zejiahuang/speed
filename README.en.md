@@ -189,21 +189,19 @@ the wrong machine.**
 </picture>
 </div>
 
-A rule document is a list of "domain → known-good addresses". Three sources are built in — the default is Watt
-Toolkit's acceleration rules, which root mode is pinned to — and you can add your own:
+A rule document is a list of "domain → known-good addresses". Three sources are built in. VPN and proxy modes
+default to the `github-hosts` hosts document; root mode remains pinned to the Watt snapshot. You can also add your own:
 
 | Source | Shape | Size | Used by |
 | --- | --- | --- | --- |
-| `Watt Toolkit` — **default** | `<dial name> <TAB> <original domain>` | 100 rules | VPN / proxy mode; **root mode, always** |
-| `HelloGitHub (GitHub520)` — first fallback | hosts | 40 domains | VPN / proxy mode; root's first fallback |
-| `github-hosts` — third source | hosts | 37 domains | VPN / proxy mode; root's second fallback |
+| `github-hosts` — **VPN / proxy default** | hosts | fetched at runtime | VPN / proxy mode; fallback for root |
+| `Watt Toolkit` — optional / **root pin** | `<dial name> <TAB> <original domain>` | snapshot in this repository, over 100 lines | Root mode; selectable in VPN / proxy mode |
+| `HelloGitHub (GitHub520)` — optional | hosts | fetched at runtime | VPN / proxy mode; fallback for root |
 | Custom source / local file | any | whatever you import | VPN / proxy mode |
 
-**Why the default changed.** It used to be HelloGitHub's GitHub520 hosts file, which covers 40 GitHub domains.
-Watt Toolkit's list covers about 100 domains (Steam, Twitch, Discord, Pixiv, GitHub, …) and states, per domain,
-**where the connection has to be re-originated** — it is the one document all three modes can load. The two hosts
-sources stay selectable: they carry literal addresses, and they are what root mode falls back to when the Watt list
-cannot be fetched.
+**Why the VPN / proxy default is now `github-hosts`.** These modes do not terminate TLS: the client still shakes hands with the original domain. Their routing document therefore needs literal addresses for the names actually visited. Watt's snapshot uses dial names in its upstream field and has incomplete GitHub coverage (for example, it lacks `github.com`, `api.github.com` and `raw.githubusercontent.com`). Opening GitHub in a browser can then match no rule and go direct even while the VPN is on and the log reports no error. `maxiaof/github-hosts` supplies literal addresses for GitHub's main domains and is licensed under **Mulan PSL v2**. It is fetched at runtime through a relay; its entries and size change with upstream and are not fixed by this table.
+
+**Watt remains the fixed root source and can also be selected manually for VPN / proxy mode.** Its dial-name semantics suit root mode's TLS interception and re-origination, but its GitHub coverage is not a complete GitHub hosts list. Older releases defaulted to Watt; upgrading migrates that old default to `github-hosts`, while a later explicit choice of Watt is preserved. VPN rules match only known TCP / UDP domains and addresses; private DNS, DoH, ECH or QUIC paths that bypass plaintext domain observation are outside the scope of this fix.
 
 **Why the list lives in this repository.** The `/3` aggregation the app used before is gone: its host
 `abhuang.dpdns.org` has **no DNS records at all** (A, AAAA and CNAME are all empty). Watt Toolkit 3.x loads its
@@ -218,14 +216,10 @@ require the dial name as SNI only work in root mode. **Root mode is the complete
 what Watt actually ships — smaller than the old 846-domain aggregation, a real reduction in coverage, not an
 implementation gap.
 
-**Three facts about the old default still hold:** its primary address `raw.hellogithub.com` is in Hong Kong and
-measured the lowest latency of every candidate (0.10–0.12 s); **the server expires on 2026-12-31** — the mirror is
-another endpoint of the same upstream document and downgrades "immediately unusable" to "usable but slower", but
-the primary address still has to be replaced before then; and **the licence is CC BY-NC-ND 4.0** (no commercial
-use, no derivatives). The app references the document **by URL at runtime** and does not bundle it into the APK.
+**Three cautions for the optional HelloGitHub source:** its primary address is `raw.hellogithub.com`, and the mirror is only another endpoint for the same upstream document, not a replacement for maintaining it; **the server is scheduled to expire on 2026-12-31**, after which you should choose another source; and **the licence is CC BY-NC-ND 4.0** (no commercial use, no derivatives), so this project does not make it the default or merge its hosts data into this repository. The app references the document **by URL at runtime** and does not bundle its contents into the APK.
 
-**`github-hosts` goes through a reverse proxy, and not for convenience.** GitHub's IPv4 addresses are unreachable
-from mainland China, and Android's `HttpURLConnection` does **not** fall back to IPv6 when the A record does not
+**`github-hosts` goes through a reverse proxy, and not for convenience.** Direct GitHub addresses are unreachable
+on some networks, and Android's `HttpURLConnection` does **not** fall back to IPv6 when the A record does not
 work ⇒ a direct fetch fails deterministically for users there. The proxy serves the document byte-for-byte
 identically; it changes the transport, not the content.
 
@@ -441,9 +435,9 @@ yourself. Downloading, installing or using this project means accepting that not
 
 ## Acknowledgements
 
-- [BeyondDimension/SteamTools](https://github.com/BeyondDimension/SteamTools) (Watt Toolkit) — a reference for the proxy design, and the origin of the default rule source.
-- [521xueweihan/GitHub520](https://github.com/521xueweihan/GitHub520) — the fallback rule source (HelloGitHub).
-- [maxiaof/github-hosts](https://github.com/maxiaof/github-hosts) — the optional rule source.
+- [BeyondDimension/SteamTools](https://github.com/BeyondDimension/SteamTools) (Watt Toolkit) — a reference for the proxy design, and the origin of the optional root-pinned rule snapshot.
+- [521xueweihan/GitHub520](https://github.com/521xueweihan/GitHub520) — the optional rule source (HelloGitHub).
+- [maxiaof/github-hosts](https://github.com/maxiaof/github-hosts) — the default VPN / proxy rule source (Mulan PSL v2).
 - [smoltcp](https://github.com/smoltcp-rs/smoltcp) — the userspace TCP/IP stack.
 - [Kyant0/AndroidLiquidGlass](https://github.com/Kyant0/AndroidLiquidGlass) (published on Maven as
   `io.github.kyant0:backdrop`) — background sampling for the glass material.

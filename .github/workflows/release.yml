@@ -30,6 +30,9 @@ jobs:
       - name: 检出
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
+      - name: 检查许可证与第三方声明
+        run: python3 tools/check-legal-files.py
+
       # 本仓库不提交 Gradle wrapper —— 一个仓库里没有任何东西能重新生成的二进制
       # 比一次下载更糟。`scripts/app-build.sh` 首次运行会把发行包取到 ~/.cache，
       # 所以缓存的是那个目录，而不是让每个标签都重新下一次。

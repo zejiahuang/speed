@@ -116,6 +116,9 @@ jobs:
       - name: 检出
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
+      - name: 检查许可证与第三方声明
+        run: python3 tools/check-legal-files.py
+
       # 下面这些步骤与 `release.yml` 的构建部分保持一致。两份必然漂移，但这里的
       # 漂移代价是「测试版和正式版的构建方式不同」，而共用一份的办法只有把构建
       # 抽成一个可复用工作流 —— 那需要把签名密钥的传法也一并抽出去。当前两个

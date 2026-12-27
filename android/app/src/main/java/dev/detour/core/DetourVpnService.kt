@@ -90,8 +90,14 @@ class DetourVpnService : VpnService() {
         when (intent?.action) {
             ACTION_STOP -> {
                 keepStatusOnStop = false
-                teardown()
-                stopSelf()
+                // Undo runs `su` and iptables. It must not block the main thread:
+                // an ANR or a force-stop before the cleanup shell finishes leaves
+                // the DNS redirect pointing at a dead responder. Finish the stop
+                // on the IO scope, then let Android destroy the service.
+                scope.launch {
+                    teardown()
+                    stopSelf()
+                }
                 return START_NOT_STICKY
             }
             ACTION_START -> start(
@@ -836,6 +842,7 @@ class DetourVpnService : VpnService() {
         }
     }
 
+    @Synchronized
     private fun teardown() {
         // `runBlocking` because the callers are the STOP intent, `onRevoke`, and
         // `onDestroy` -- all of which are already off the main thread's hot path
@@ -862,13 +869,21 @@ class DetourVpnService : VpnService() {
         // not cosmetic: the redirect still points at the proxy's port until it is
         // removed, so closing the proxy first leaves a window in which intercepted
         // connections are redirected to a closed port and reset.
-        rootSession?.restore()
-        rootSession = null
-        // After the restore, never before: `restore` is what removes the redirect
-        // pointing at this socket, and closing the socket first would leave a
-        // window where every query on the device is sent to a closed port.
-        dnsRedirect?.stop()
-        dnsRedirect = null
+        // Keep the responder alive unless restore has **verified** that our
+        // iptables rules and bind mounts are gone. Closing it after an ignored
+        // timeout is what turned a failed cleanup into a whole-device DNS outage:
+        // the UDP/53 jump stayed behind and sent every query to a closed socket.
+        // On failure both fields stay set so `onDestroy` retries; a live responder
+        // still answers DNS in the meantime.
+        val restored = rootSession?.restore() ?: true
+        if (restored) {
+            rootSession = null
+            // After the restore, never before: `restore` is what removes the
+            // redirect pointing at this socket, and closing the socket first would
+            // leave a window where every query is sent to a closed port.
+            dnsRedirect?.stop()
+            dnsRedirect = null
+        }
         mitm?.close()
         mitm = null
         proxy?.close()
@@ -941,13 +956,14 @@ class DetourVpnService : VpnService() {
         // The same restore the stop path runs, and for the same reason: a failure
         // after `apply` returned is still a failure with the system already
         // changed, and the only acceptable end state is "as it was found".
-        rootSession?.restore()
-        rootSession = null
-        // After the restore, never before: `restore` is what removes the redirect
-        // pointing at this socket, and closing the socket first would leave a
-        // window where every query on the device is sent to a closed port.
-        dnsRedirect?.stop()
-        dnsRedirect = null
+        val restored = rootSession?.restore() ?: true
+        if (restored) {
+            rootSession = null
+            // As in `teardown`: no responder is closed until the redirects that
+            // point at it are verified gone.
+            dnsRedirect?.stop()
+            dnsRedirect = null
+        }
         mitm?.close()
         mitm = null
         proxy?.close()

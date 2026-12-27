@@ -168,19 +168,18 @@ Root 模式换掉了这个前提——它在本机以中间人身份终结 TLS�
 </picture>
 </div>
 
-规则文档就是一份「域名 → 已知可用地址」的清单。内置三个源，默认是 Watt Toolkit 的加速规则，Root 模式固定用它；你也可以添加自己的：
+规则文档就是一份「域名 → 已知可用地址」的清单。内置三个源，VPN / 代理模式默认使用 `github-hosts` 的 hosts 文档，Root 模式仍固定使用 Watt 快照；你也可以添加自己的：
 
 | 来源 | 形态 | 规模 | 谁在用 |
 | --- | --- | --- | --- |
-| `Watt Toolkit` —— **默认** | `<拨号名> <TAB> <原域名>` | 100 条规则 | VPN / 代理模式；**Root 模式固定加载** |
-| `HelloGitHub（GitHub520）` —— 备用 | hosts | 40 个域名 | VPN / 代理模式；Root 的回退源 |
-| `github-hosts` —— 第三源 | hosts | 37 个域名 | VPN / 代理模式；Root 的回退源 |
+| `github-hosts` —— **VPN / 代理默认** | hosts | 跟随上游，运行时拉取 | VPN / 代理模式；Root 的回退源 |
+| `Watt Toolkit` —— 可选 / **Root 固定** | `<拨号名> <TAB> <原域名>` | 仓库内快照，100 余行 | Root 模式；VPN / 代理模式可手动选择 |
+| `HelloGitHub（GitHub520）` —— 可选 | hosts | 跟随上游，运行时拉取 | VPN / 代理模式；Root 的回退源 |
 | 自定义源 / 本地文件 | 任意 | 你导入的 | VPN / 代理模式 |
 
-**默认源为什么换了。** 原来的默认是 HelloGitHub 的 GitHub520 hosts 文件，只覆盖 40 个 GitHub 域名；
-Watt Toolkit 这份清单覆盖 Steam、Twitch、Discord、Pixiv、GitHub 等约 100 个域名，而且逐域名给出了
-「连接该重新发到哪」，是唯一一份三种模式都能加载的文档。两个 hosts 源仍然可选：它们给的是字面地址，
-也是 Watt 清单拉取失败时 Root 模式按顺序回退的候选。
+**VPN / 代理默认源为什么换成 `github-hosts`。** 这两个模式不终结 TLS，客户端仍用原域名握手；因此路由文档必须包含实际要访问的域名及其字面地址。Watt 快照中的上游字段是拨号名，且 GitHub 覆盖不完整（例如缺少 `github.com`、`api.github.com`、`raw.githubusercontent.com`），浏览器打开 GitHub 时可能没有任何规则命中，流量按直连处理——即使 VPN 已开启、日志也没有报错。`maxiaof/github-hosts` 提供 GitHub 主要域名及其字面地址，许可为 **Mulan PSL v2**。文档在运行时经反代拉取，数量与地址会随上游更新，不应把本表当作固定规模。
+
+**Watt 仍是 Root 模式的固定源，也可在 VPN / 代理模式中手动选择。** 它的拨号名语义更适合 Root 的 TLS 终结与重拨；但它的 GitHub 覆盖并不等同于完整的 GitHub hosts 清单。旧版本曾把 Watt 设为默认，升级会把这个旧默认迁移到 `github-hosts`；如果之后又手动选回 Watt，则保留你的显式选择。VPN 规则只匹配 TCP / UDP 的已知域名和地址；私有 DNS、DoH、ECH 或 QUIC 等绕过明文域名观测的路径不在修复保证内。
 
 **清单为什么放在本仓库。** 之前用的 `/3` 汇总文档所在域名 `abhuang.dpdns.org` 已经**没有任何 DNS 记录**
 （A / AAAA / CNAME 全为空），拉不到。Watt Toolkit 3.x 的加速项来自私有后端，公开可复现的只剩 2.8.6 源码里的
@@ -192,12 +191,9 @@ gh-proxy / jsDelivr 拉取。刷新清单只需要推一次仓库，不用发版
 但个别边缘要求拨号名作 SNI 时只有 Root 模式能过。**Root 模式是这份清单的完整形态。** 另外它是 Watt 实际
 随包发布的清单，比旧 `/3` 汇总的 846 个域名少——这是覆盖面的真实缩小，不是实现问题。
 
-**旧的默认源有三个事实仍然成立：** 主地址 `raw.hellogithub.com` 在香港，实测延迟最低（0.10–0.12s）；
-**服务器 2026-12-31 到期**——镜像取的是同一份上游文档的另一个端点，能把「立刻不可用」降级成「降速可用」，
-但到期前需要换掉主地址；**许可为 CC BY-NC-ND 4.0**（禁商用、禁演绎）。应用只按 URL 在运行时引用该文档，
-不打包进安装包。
+**可选的 HelloGitHub 源有三个注意事项：** 主地址为 `raw.hellogithub.com`，镜像只是同一上游文档的另一个端点，不能替代上游维护；**服务器计划于 2026-12-31 到期**，到期后应改选其他源；**许可为 CC BY-NC-ND 4.0**（禁商用、禁演绎），因此本项目不把它设为默认，也不把其 hosts 数据并入仓库。应用只在运行时按 URL 引用该文档，不打包其内容。
 
-**`github-hosts` 走反代，不是图方便。** GitHub 的 IPv4 在大陆不可达，而 Android 的 `HttpURLConnection`
+**`github-hosts` 走反代，不是图方便。** 直连 GitHub 相关地址在部分网络不可达，而 Android 的 `HttpURLConnection`
 不会在 A 记录不通时回落 IPv6 ⇒ 直连对国内用户是确定性失败。反代提供逐字节相同的文档，换的是传输，不是内容。
 
 **Root 模式固定用 Watt 清单，不跟随设置页的选择。** 原因是它必须逐域名说清「这条连接该去哪里」：
@@ -388,9 +384,9 @@ GNU General Public License v3.0，见 [LICENSE](LICENSE)。
 ## 致谢
 
 - [BeyondDimension/SteamTools](https://github.com/BeyondDimension/SteamTools)（Watt Toolkit）——
-  代理设计的参考，也是默认规则源的来源。
-- [521xueweihan/GitHub520](https://github.com/521xueweihan/GitHub520) —— 备用规则源（HelloGitHub）。
-- [maxiaof/github-hosts](https://github.com/maxiaof/github-hosts) —— 可选规则源。
+  代理设计的参考，也是 Root 固定规则快照的来源。
+- [521xueweihan/GitHub520](https://github.com/521xueweihan/GitHub520) —— 可选规则源（HelloGitHub，CC BY-NC-ND 4.0）。
+- [maxiaof/github-hosts](https://github.com/maxiaof/github-hosts) —— VPN / 代理默认规则源（Mulan PSL v2）。
 - [smoltcp](https://github.com/smoltcp-rs/smoltcp) —— 用户态 TCP/IP 协议栈。
 - [Kyant0/AndroidLiquidGlass](https://github.com/Kyant0/AndroidLiquidGlass)（发布在 Maven 上的坐标是
   `io.github.kyant0:backdrop`）—— 玻璃材质的背景采样。
