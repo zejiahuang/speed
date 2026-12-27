@@ -933,7 +933,6 @@ object RootHelper {
             listOf(HOSTS, SYSTEM_CACERTS, APEX_CACERTS)
                 .none { File(it).canonicalPath in mounted }
         }.getOrDefault(true)
-        }
 
         private fun stage(name: String, bytes: ByteArray): File {
             val dir = stageDir(context).apply { mkdirs() }
