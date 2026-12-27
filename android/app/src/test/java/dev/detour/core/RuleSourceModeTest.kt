@@ -16,11 +16,9 @@ import org.junit.Test
  * separately. What is testable here is the *routing* — that root mode ignores the
  * selection and that the other two modes do not.
  *
- * The pinned source is also the default now, and that is a property worth pinning
- * here: root mode asks [RuleSource.rootSource], a fresh install selects
- * [RuleSource.defaults]'s first entry, and the two must be the same document. If a
- * later edit changed one without the other, root mode would silently keep running a
- * document the settings screen no longer shows.
+ * The VPN/proxy default intentionally differs from the root pin: a fresh install
+ * selects github-hosts so GitHub names are owned by the tunnel, while root mode
+ * stays pinned to Watt because root needs its dial-name/upstream semantics.
  */
 class RuleSourceModeTest {
 
@@ -71,13 +69,13 @@ class RuleSourceModeTest {
     }
 
     @Test
-    fun thePinnedSourceIsTheDefaultEntry() {
-        // The document root mode runs and the document a fresh install selects are
-        // the same object. Root still ignores the *selection*, but it must not be a
-        // second, invisible copy of the source that can drift from the listed one.
+    fun theVpnDefaultIsGitHubHostsAndRootStaysWatt() {
+        // These two intentionally differ: the tunnel needs literal GitHub addresses
+        // for browser traffic, while root mode needs Watt's dial-name semantics.
+        // Root ignores the user's selection but keeps its own documented pin.
         val default = RuleSource.defaults().first()
-        assertEquals(RuleSource.WATT_ID, default.id)
-        assertEquals(default, RuleSource.rootSource())
+        assertEquals(RuleSource.GITHUB_HOSTS_ID, default.id)
+        assertEquals(RuleSource.WATT_ID, RuleSource.rootSource().id)
     }
 
     @Test
@@ -134,7 +132,7 @@ class RuleSourceModeTest {
         val custom = helloGithub().copy(id = "custom", url = "https://example.com/rules")
         val ids = RuleSource.rootCandidates(custom).map { it.id }
         assertEquals(
-            listOf(RuleSource.WATT_ID, "custom", RuleSource.HELLOGITHUB_HOSTS_ID),
+            listOf(RuleSource.WATT_ID, "custom", RuleSource.GITHUB_HOSTS_ID),
             ids,
         )
     }

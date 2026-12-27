@@ -309,6 +309,8 @@ object RootHelper {
     }
 
     private const val TIMEOUT_MS = 20_000L
+    private const val NETWORK_TIMEOUT_MS = 6_000L
+    private const val RESTORE_NETWORK_ATTEMPTS = 3
 
     /**
      * The steps that undo an install, in the order they have to run.
@@ -319,7 +321,39 @@ object RootHelper {
      * leaves the remaining markers in place and the next run finishes the job
      * instead of believing it is already done.
      */
-    private fun undoCommands(): List<String> = listOf(
+    internal fun undoCommands(): List<String> = networkUndoCommands() + systemUndoCommands()
+
+    /**
+     * Undo the two rules that can take the network down, in their own `su`
+     * invocation.
+     *
+     * This is deliberately separate from [systemUndoCommands]. The DNS jump sends
+     * **every** UDP/53 query to the app's responder; if an unmount or a mirror
+     * cleanup hangs first, the old single batch timed out before reaching the
+     * iptables lines, `restore()` ignored that failure, and closing the responder
+     * left the device with no working DNS until a reboot. Removing the jump is
+     * the fail-open step: it goes first, with a short timeout of its own, and is
+     * verified before the responder may be closed.
+     *
+     * Delete every matching jump rather than assuming there is exactly one. The
+     * install guards with `-C || -A`, but recovery also has to heal a device on
+     * which an older or interrupted run left duplicates.
+     */
+    internal fun networkUndoCommands(): List<String> = listOf(
+        "while iptables -t nat -D OUTPUT -j $DNS_CHAIN 2>/dev/null; do :; done",
+        "iptables -t nat -F $DNS_CHAIN 2>/dev/null || true",
+        "iptables -t nat -X $DNS_CHAIN 2>/dev/null || true",
+        purgeRedirect(),
+    )
+
+    /**
+     * The filesystem half of undo: hosts, both trust stores, markers and stage.
+     *
+     * None of these may run before [networkUndoCommands] in the stop path. Kept
+     * as a separate list so [Session.restore] can finish fail-open routing even
+     * when this slower half hits its timeout.
+     */
+    internal fun systemUndoCommands(): List<String> = listOf(
         // 1. Drop the hosts bind mount. This *is* the restore: the file on the
         //    read-only partition was never written, so once the mount is gone the
         //    device is back to exactly the bytes it shipped with. The marker is
@@ -351,22 +385,6 @@ object RootHelper {
         //    failure, not an app-local one. The marker is kept for the next retry.
         "[ -f $STAGE/apex.mounted ] && umount $APEX_CACERTS",
         "mount | grep -q \" $APEX_CACERTS \" || { rm -rf $STAGE/apex; rm -f $STAGE/apex.mounted; }",
-        // 4. Remove **every** redirect of ours, not just the one the recorded port
-        //    names. A session that was killed rather than stopped — an install
-        //    over it, a crash, an emulator restart — leaves its rule behind, and
-        //    the next session binds a fresh port, so a delete keyed on the
-        //    *current* port never matches it. The old rule then sits **first** in
-        //    the chain and wins, sending every connection to a port nothing
-        //    listens on. Measured on a device: the chain held
-        //    `--to-ports 39347` above `--to-ports 45141`, the mode reported
-        //    itself `on`, and every request failed with `connections = 0` — a
-        //    tunnel that looks up and carries nothing.
-        purgeRedirect(),
-        // 4b. Drop the DNS chain, if one is left. Before the markers are forgotten,
-        //     so a failure keeps them for the retry.
-        "iptables -t nat -D OUTPUT -j $DNS_CHAIN 2>/dev/null",
-        "iptables -t nat -F $DNS_CHAIN 2>/dev/null",
-        "iptables -t nat -X $DNS_CHAIN 2>/dev/null",
         // 5. Forget the markers only once every undo above has been attempted.
         //    `apex.mounted` is deliberately absent here: the umount check above
         //    clears it, and listing it here would discard the marker a still-live
@@ -377,6 +395,19 @@ object RootHelper {
         //    place for the next run rather than hiding the unfinished work.
         "rmdir $STAGE 2>/dev/null",
     )
+
+    /**
+     * Whether an `iptables -t nat -S OUTPUT` listing still contains a rule this
+     * mode owns. Only rule lines count: a warning printed by iptables is not a
+     * rule, and an empty or unreadable listing is handled by the caller's exit
+     * status rather than mistaken for a clean table here.
+     */
+    internal fun hasDetourOutputRule(listing: String): Boolean =
+        listing.lineSequence().map { it.trim() }.any { line ->
+            line.startsWith("-A OUTPUT ") &&
+                (line.contains("-j $DNS_CHAIN") ||
+                    (line.contains("-d $REDIRECT_ADDRESS/32") && line.contains("--to-ports")))
+        }
 
     /**
      * Delete every REDIRECT rule of ours from the OUTPUT chain, whatever port it
@@ -836,15 +867,72 @@ object RootHelper {
             return setNames(names)
         }
 
-        /** Undo the install. Idempotent; safe to call on a lease that never applied. */
-        fun restore() {
-            shell.run(undoCommands(), TIMEOUT_MS)
+        /**
+         * Undo the install. Idempotent; safe to call on a lease that never applied.
+         *
+         * The network rules are removed and verified in their own bounded calls
+         * **before** the filesystem half is allowed to delay or time out. A
+         * responder must stay open while any redirect of ours is still present;
+         * the caller checks this return value instead of closing it blindly.
+         *
+         * @return true only when the OUTPUT jump, the TCP redirects and the bind
+         *         mounts are confirmed gone. On false the caller keeps the
+         *         responder alive and may call again (teardown does, from
+         *         `onDestroy`). The staged files are still cleared because none of
+         *         the remaining undo steps needs the app-private copies.
+         */
+        fun restore(): Boolean {
+            var networkClear = false
+            for (attempt in 1..RESTORE_NETWORK_ATTEMPTS) {
+                shell.run(networkUndoCommands(), NETWORK_TIMEOUT_MS)
+                networkClear = networkRulesClear()
+                if (networkClear) break
+            }
+            // Run this even when the network half failed: a stuck bind mount over
+            // the trust store or hosts must not be abandoned just because the
+            // redirects also need another try.
+            shell.run(systemUndoCommands(), TIMEOUT_MS)
+            val mountsClear = mountsClear()
             // The `su` side cannot touch the app's private files, so the staging dir
             // is cleared here. It holds a copy of the CA and the intercepted-domain
             // list, and neither should outlive the session on disk.
             runCatching { stageDir(context).deleteRecursively() }
+            if (!networkClear || !mountsClear) {
+                KernelState.log(
+                    context,
+                    KernelState.LogEntry.Level.WARN,
+                    TAG,
+                    R.string.log_root_restore_failed,
+                    "network=$networkClear mounts=$mountsClear",
+                )
+                return false
+            }
             blockPath = null
+            appliedNames = null
+            return true
         }
+
+        /** Ask the kernel's table, not the exit status of a best-effort script. */
+        private fun networkRulesClear(): Boolean {
+            val result = shell.run(listOf("iptables -t nat -S OUTPUT"), NETWORK_TIMEOUT_MS)
+            return result.codes.firstOrNull() == 0 && !hasDetourOutputRule(result.output)
+        }
+
+        /**
+         * Whether either of our bind mounts is still visible in this process's
+         * mount table. The paths are canonical for the same reason as
+         * [hostsMountVisible]: `/etc/hosts` lands on `/system/etc/hosts`.
+         *
+         * An unreadable mountinfo is not evidence of a leftover mount; the
+         * verified iptables result still gates the network fail-open decision.
+         */
+        private fun mountsClear(): Boolean = runCatching {
+            val mounted = File("/proc/self/mountinfo").readLines()
+                .mapNotNull { it.split(' ').getOrNull(4) }
+                .toSet()
+            listOf(HOSTS, SYSTEM_CACERTS, APEX_CACERTS)
+                .none { File(it).canonicalPath in mounted }
+        }.getOrDefault(true)
 
         private fun stage(name: String, bytes: ByteArray): File {
             val dir = stageDir(context).apply { mkdirs() }

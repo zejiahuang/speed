@@ -65,12 +65,12 @@
 
 ### 6.2 第三方规则源
 
-1. 默认规则源来自 **HelloGitHub（GitHub520，`521xueweihan/GitHub520`）**，其许可为 **CC BY-NC-ND 4.0**：**禁止商业使用、禁止演绎**。
-2. 可选备用规则源来自 **`maxiaof/github-hosts`**。
+1. VPN / 代理模式的默认规则源来自 **`maxiaof/github-hosts`**，其许可为 **Mulan PSL v2**（木兰宽松许可证第 2 版）；使用或再分发其内容时请保留适用声明并遵守许可。
+2. 可选规则源 **HelloGitHub（GitHub520，`521xueweihan/GitHub520`）** 的许可为 **CC BY-NC-ND 4.0**：**禁止商业使用、禁止演绎**，本项目不将其设为默认。
 3. 本项目**仅在运行期按 URL 引用**这些文档，**不将其内容打包进 APK**。文档的著作权归其各自作者所有，**使用时请遵守其各自的许可条款**。
-4. **两份文档的许可不同，其镜像列表不得混用。**
+4. **各规则文档的许可不同，镜像列表不得混用；请按所选来源分别遵守许可。**
 5. 规则源可能包含**过期、错误、或不再属于原所有者的地址**。我们不对其准确性、及时性或合法性作任何担保。
-6. 规则源的服务器可能**到期、停服或变更**（已知：HelloGitHub 服务器计划于 **2026-12-31** 到期）。这会导致默认源不可用，需要你自行更换。
+6. 规则源的服务器可能**到期、停服或变更**（已知：可选的 HelloGitHub 服务器计划于 **2026-12-31** 到期）。这会导致该来源不可用，需要你自行更换。
 
 ## 七、数据与隐私
 
@@ -208,12 +208,12 @@ This section explains why "it installed, but some sites do not load" is a **desi
 
 ### 6.2 Third-party rule sources
 
-1. The default rule source is **HelloGitHub (GitHub520, `521xueweihan/GitHub520`)**, licensed **CC BY-NC-ND 4.0**: **no commercial use, no derivatives**.
-2. An optional secondary source is **`maxiaof/github-hosts`**.
+1. The default rule source for VPN / proxy modes is **`maxiaof/github-hosts`**, licensed under **Mulan PSL v2** (Mulan Permissive Software License, Version 2); retain applicable notices and comply with its terms when using or redistributing its content.
+2. The optional **HelloGitHub (GitHub520, `521xueweihan/GitHub520`)** source is licensed **CC BY-NC-ND 4.0**: **no commercial use, no derivatives**. This project does not make it the default.
 3. The Project **references these documents by URL at runtime only** and **does not bundle their contents into the APK**. Copyright remains with their respective authors; **comply with their licences when you use them**.
-4. **The two documents carry different licences; their mirror lists must not be mixed.**
+4. **The rule documents carry different licences; their mirror lists must not be mixed. Comply with the licence of each source you choose.**
 5. Rule sources may contain **stale, wrong, or no-longer-owned addresses**. We warrant nothing about their accuracy, currency or legality.
-6. Rule-source servers may **expire, shut down or change** (known: the HelloGitHub server is scheduled to expire on **2026-12-31**), which will make the default source unusable until you change it.
+6. Rule-source servers may **expire, shut down or change** (known: the optional HelloGitHub server is scheduled to expire on **2026-12-31**), which will make that source unusable until you change it.
 
 ## 7. Data and privacy
 

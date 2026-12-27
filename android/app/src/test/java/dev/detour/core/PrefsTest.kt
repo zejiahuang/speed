@@ -274,7 +274,7 @@ class PrefsTest {
     }
 
     @Test
-    fun migrationMovesTheOldDefaultSourceToWatt() {
+    fun migrationMovesTheOldDefaultSourceToGitHubHosts() {
         val store = FakeSharedPreferences(
             mapOf(
                 "prefs_version" to 9,
@@ -285,10 +285,9 @@ class PrefsTest {
         prefs.migrate()
 
         // The stored id wins over a changed initialiser, so the default moving to
-        // Watt is only real if this rewrite happens — that is v8's lesson and the
-        // reason this step exists at all.
-        assertEquals(RuleSource.WATT_ID, prefs.ruleSourceId)
-        assertEquals(RuleSource.WATT_ID, store.getString("rule_source_id", null))
+        // github-hosts is only real if the v10/v11 rewrites happen.
+        assertEquals(RuleSource.GITHUB_HOSTS_ID, prefs.ruleSourceId)
+        assertEquals(RuleSource.GITHUB_HOSTS_ID, store.getString("rule_source_id", null))
         assertEquals(Prefs.CURRENT_VERSION, store.getInt("prefs_version", 0))
     }
 
@@ -303,9 +302,38 @@ class PrefsTest {
         val prefs = Prefs(store)
         prefs.migrate()
 
-        // Only the exact old default is rewritten. `github-hosts` was never the
-        // default, so a stored value naming it can only be a choice.
+        // Only the exact old default Watt is rewritten. A stored github-hosts
+        // value remains a deliberate choice from the older source list.
         assertEquals(RuleSource.GITHUB_HOSTS_ID, prefs.ruleSourceId)
+    }
+
+    @Test
+    fun migrationMovesVersion10WattDefaultToGitHubHosts() {
+        val store = FakeSharedPreferences(
+            mapOf(
+                "prefs_version" to 10,
+                "rule_source_id" to RuleSource.WATT_ID,
+            ),
+        )
+        val prefs = Prefs(store)
+        prefs.migrate()
+
+        assertEquals(RuleSource.GITHUB_HOSTS_ID, prefs.ruleSourceId)
+        assertEquals(RuleSource.GITHUB_HOSTS_ID, store.getString("rule_source_id", null))
+    }
+
+    @Test
+    fun currentVersionWattSelectionIsNotRewritten() {
+        val store = FakeSharedPreferences(
+            mapOf(
+                "prefs_version" to Prefs.CURRENT_VERSION,
+                "rule_source_id" to RuleSource.WATT_ID,
+            ),
+        )
+        val prefs = Prefs(store)
+        prefs.migrate()
+
+        assertEquals(RuleSource.WATT_ID, prefs.ruleSourceId)
     }
 
     @Test
