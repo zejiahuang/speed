@@ -22,8 +22,8 @@ val disclaimerResDir = layout.buildDirectory.dir("generated/disclaimer/res")
  * `defaultConfig` block reads those, so there is one literal per number rather
  * than two that can disagree.
  */
-val repoVersionName = "0.5.1"
-val repoVersionCode = 14
+val repoVersionName = "0.6.0"
+val repoVersionCode = 15
 
 /**
  * The version the build actually carries, overridable per invocation.

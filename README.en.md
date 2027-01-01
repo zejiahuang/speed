@@ -248,11 +248,14 @@ Four pages:
 - **Rules** — three levels of drill-down (group → domain → address), search across domain / address / group name,
   per-group switches and all-on / all-off.
 - **Log** — a live event stream, filtered by level, exportable and archivable.
-- **Settings** — **sectioned by the current mode**: TUN mode shows the kernel parameters (MTU, connect and idle
-  timeouts, candidate counts, dial names) plus upstream egress / upstream resolver; proxy mode shows the proxy
-  port; root mode shows neither, because the kernel entry points of the other two modes do not accept a settings
-  document at all. There is also appearance (glass material / accent colour / dark mode / corner radius / font
-  size), data export and import, and about / update check.
+- **Settings** — grouped into six themed subpages: **Connection & data sources** (scene presets, automatic scene
+  switching, per-app split tunnelling, automatic network recovery and the connection check), **DNS centre**
+  (upstream resolver, custom DoH and bootstrap address), **Logs & diagnostics** (power mode, statistics refresh
+  interval and log archiving), **Appearance** (glass material / accent colour / dark mode / corner radius / font
+  size), **Advanced: kernel parameters** (MTU, connect and idle timeouts, candidate counts, dial names and more),
+  and **Data & about** (export/import, version and update check). Rows are still filtered by the active mode:
+  VPN mode shows the kernel and upstream settings, proxy mode shows only its proxy port, and root mode omits
+  parameters the kernel entry points of the other two modes do not accept at all.
 
 The interface language follows the system: Simplified Chinese / English.
 
@@ -264,8 +267,12 @@ and the language setting, and one placed in the repository has no future other t
 - **Routing** — rule-driven detour · parallel candidate racing · certificate pre-check · failure cooldown and ordering · DNS answered locally for named domains · LRU eviction when the UDP flow table fills · rule hot-replacement
 - **Three ways to take over** — VPN mode (`tun0`, all traffic, one system authorisation) · proxy mode (local HTTP proxy, no authorisation, `CONNECT` tunnels + plain HTTP forwarding) · root mode (system hosts + self-signed CA + iptables redirect, TLS terminated on the device, everything reverted on disconnect)
 - **Rules** — three-level drill-down and search · per-group switches · custom rule sources and local file import · cache source-identity check
-- **Mode-aware** — the settings page is sectioned by the current mode and shows only the rows that mode actually honours; the home page's "rule hits" reads the counter that belongs to the mode
+- **Mode-aware** — settings are grouped into themed subpages and show only the rows the active mode honours; the home page's "rule hits" reads the counter that belongs to the mode
 - **Observability** — live rates and hit counts · live / archived logs with filtering and export · developer view (candidates, cooldowns, silent counters) · an in-kernel command line
+- **Power & scenes** — performance / smart / extreme battery-saver profiles for refresh and background work · five one-tap scene presets · optional automatic switching on charging, low battery, Wi‑Fi or mobile data, restoring the manual choice when the condition clears
+- **Split tunnelling & recovery** — in VPN mode, exclude selected apps or route only selected apps through the tunnel · rebuild a running VPN tunnel when the underlying network changes (can be turned off)
+- **Resolvers** — a dedicated DNS centre for the upstream resolver · AliDNS / Tencent DNS / 1.1.1.1 / custom DoH · an IP bootstrap address for hostname endpoints
+- **Connection check** — offline explanations of the current connection state · automatic retest after refreshing the rule cache, granting VPN permission or returning from system settings · copy or share a redacted report without domains, IPs or raw logs
 - **Data** — settings export / import (a JSON document, confirmed before import, documents from a newer version are rejected)
 - **Updates** — points at this repository's Releases by default (through the `gh-proxy.com` mirror, because the app's own traffic does not use its own tunnel) · silent check at launch, at most once a day and can be turned off · a dialog with the release notes inline when there is a new version · picks the download by device ABI
 - **Appearance** — glass material (refraction and blur merged into a single switch) and a custom wallpaper · accent colour / dark mode / corner radius / font size · interface language follows the system (Simplified Chinese / English)
@@ -288,6 +295,11 @@ A few points worth stating separately:
 - Root mode handles **TCP 443** only, and only for the domains in the rule table; apps with Private DNS (DoT) or their own Secure DNS / DoH resolve by themselves and bypass hosts.
 - Root mode changes the system hosts file, the system trust store and iptables — all reverted on disconnect, but it is a real system-level change; already-running apps may need a restart before they see the newly installed CA.
 - Connectivity fluctuates on a minute scale and pass rates move a lot with the time window. This is not kernel state; failure counts in the log have to be read together with the window they came from.
+- A local VPN only takes over and forwards traffic; it provides no upstream exit and cannot bypass upstream blocking by a carrier, network or destination. The connection check sends no external probes and only explains local state: a passing result does not guarantee that any particular site is reachable.
+- Power modes change UI sampling and optional background maintenance, never tunnel forwarding, and battery savings vary by device and vendor firmware. The baseline in this repository was measured while idle on an emulator, not as a real-device battery-life guarantee.
+- Per-app split tunnelling applies to VPN mode only. Other VPNs, work profiles, this app and temporarily unavailable apps do not follow the selected list; if none of the selected apps is available, routing falls back to sending everything through the VPN. Proxy and root modes ignore this setting.
+- Automatic network recovery only rebuilds an already connected VPN after the underlying internet changes. It does not start a stopped or failed VPN and does not apply to proxy or root mode.
+- Findings in the connection check are troubleshooting clues derived from local counters and system state, not a definitive diagnosis. Changing Private DNS or other system settings requires the user to confirm in the system UI; the app does not change them on the user's behalf.
 - Minimum Android 8.0 (API 26).
 
 ## Download
