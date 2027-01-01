@@ -179,11 +179,17 @@ fn ask(target: SocketAddr, host: &str, deadline: Instant) -> std::io::Result<Ans
     if remaining.is_zero() {
         return Ok(Answer::NoCertificate);
     }
-    stream.set_read_timeout(Some(remaining))?;
-    stream.set_write_timeout(Some(remaining))?;
-
-    stream.write_all(&client_hello(host))?;
-    stream.flush()?;
+    // Only a failed connect proves the address unreachable. Once connected, a
+    // reset, early close, or timeout while speaking TLS is inconclusive: the
+    // listener may simply not be a TLS endpoint, or may drop the probe.
+    if stream.set_read_timeout(Some(remaining)).is_err()
+        || stream.set_write_timeout(Some(remaining)).is_err()
+    {
+        return Ok(Answer::NoCertificate);
+    }
+    if stream.write_all(&client_hello(host)).is_err() || stream.flush().is_err() {
+        return Ok(Answer::NoCertificate);
+    }
 
     let mut flight = Vec::with_capacity(4096);
     let mut buffer = [0u8; 4096];
@@ -191,8 +197,15 @@ fn ask(target: SocketAddr, host: &str, deadline: Instant) -> std::io::Result<Ans
         match stream.read(&mut buffer) {
             Ok(0) => break,
             Ok(n) => flight.extend_from_slice(&buffer[..n]),
-            Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => break,
-            Err(err) => return Err(err),
+            Err(err)
+                if matches!(
+                    err.kind(),
+                    std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+                ) =>
+            {
+                break
+            }
+            Err(_) => break,
         }
         // The chain arrives in the first flight; once a Certificate has been
         // seen there is nothing further to wait for.
