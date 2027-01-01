@@ -72,6 +72,8 @@ import dev.detour.core.PowerMode
 import dev.detour.core.PowerStore
 import dev.detour.core.RuleSource
 import dev.detour.core.RulesRepository
+import dev.detour.core.SceneProfile
+import dev.detour.core.ScenePresets
 import dev.detour.core.SettingsBackup
 import dev.detour.core.SplitTunnelMode
 import dev.detour.core.SplitTunnelStore
