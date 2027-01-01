@@ -2138,7 +2138,9 @@ mod tests {
     #[test]
     fn a_silent_rule_candidate_falls_back_to_the_system_resolver() {
         // Origin on 127.0.0.1:P; the rule names 127.0.0.2 (which accepts and
-        // never replies) for "localhost". The rule also says port 443, while the
+        // never replies) for a dotted public name that resolves to loopback.
+        // Rule domains deliberately reject single-label names such as localhost.
+        // The rule also says port 443, while the
         // client explicitly asks for P: the explicit port must win for both the
         // literal rule candidate and the system-resolver fallback.
         let (origin_listener, origin_addr) = loopback();
@@ -2154,11 +2156,12 @@ mod tests {
             let _ = stream.shutdown(Shutdown::Both);
         });
 
-        let (proxy_addr, stop, stats, serving) = start_with(local_rule("localhost", "127.0.0.2"));
+        let host = "127.0.0.1.nip.io";
+        let (proxy_addr, stop, stats, serving) = start_with(local_rule(host, "127.0.0.2"));
         let mut client = TcpStream::connect(proxy_addr).unwrap();
         client.set_read_timeout(Some(Duration::from_secs(15))).unwrap();
         let request = format!(
-            "GET http://localhost:{port}/hello HTTP/1.1\r\nHost: localhost:{port}\r\nConnection: close\r\n\r\n"
+            "GET http://{host}:{port}/hello HTTP/1.1\r\nHost: {host}:{port}\r\nConnection: close\r\n\r\n"
         );
         client.write_all(request.as_bytes()).unwrap();
         let mut reply = Vec::new();
