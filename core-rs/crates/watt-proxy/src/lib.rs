@@ -1505,12 +1505,15 @@ fn relay(
                 // replays `opening` to the next candidate and counts it again,
                 // which is exactly what happened on the wire.
                 stats.record_bytes(Direction::ToUpstream, opening_len as u64);
-                upstream.set_read_timeout(Some(FIRST_BYTE_DEADLINE))?;
-                let mut reply = vec![0u8; COPY_BUFFER];
-                match upstream.read(&mut reply) {
-                    Ok(0) => None,
-                    Ok(len) => Some(reply[..len].to_vec()),
-                    Err(_) => None,
+                if upstream.set_read_timeout(Some(FIRST_BYTE_DEADLINE)).is_err() {
+                    None
+                } else {
+                    let mut reply = vec![0u8; COPY_BUFFER];
+                    match upstream.read(&mut reply) {
+                        Ok(0) => None,
+                        Ok(len) => Some(reply[..len].to_vec()),
+                        Err(_) => None,
+                    }
                 }
             }
             Err(_) => None,
