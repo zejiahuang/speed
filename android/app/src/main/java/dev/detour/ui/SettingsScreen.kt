@@ -68,6 +68,8 @@ import dev.detour.core.Kernel
 import dev.detour.core.KernelState
 import dev.detour.core.Optimise
 import dev.detour.core.Prefs
+import dev.detour.core.PowerMode
+import dev.detour.core.PowerStore
 import dev.detour.core.RuleSource
 import dev.detour.core.RulesRepository
 import dev.detour.core.SettingsBackup
@@ -354,6 +356,7 @@ fun SettingsScreen(
     // keep the configuration it was taken from.
     val resources = LocalResources.current
     val prefs = Prefs.of(context)
+    var powerMode by remember { mutableStateOf(PowerStore.get(context)) }
     val status by KernelState.status.collectAsState()
     // `pending` is a question about the *running* engine, so it is only asked while
     // one is running — and only in VPN mode. Proxy mode takes no kernel settings at
@@ -1040,6 +1043,30 @@ fun SettingsScreen(
         )
 
         // --- logs -------------------------------------------------------------
+
+        val powerLabel = stringResource(R.string.power_mode_title)
+        val powerHint = stringResource(powerMode.summaryRes) + "\n" + stringResource(powerMode.batteryNoteRes)
+        add(
+            SettingsRow(SettingsPage.LOGS, listOf(powerLabel, powerHint)) {
+                DetourStepperRow(
+                    label = powerLabel,
+                    value = stringResource(powerMode.titleRes),
+                    hint = powerHint,
+                    onDecrease = {
+                        val modes = PowerMode.entries
+                        val next = modes[(modes.indexOf(powerMode) - 1 + modes.size) % modes.size]
+                        powerMode = next
+                        PowerStore.set(context, next)
+                    },
+                    onIncrease = {
+                        val modes = PowerMode.entries
+                        val next = modes[(modes.indexOf(powerMode) + 1) % modes.size]
+                        powerMode = next
+                        PowerStore.set(context, next)
+                    },
+                )
+            },
+        )
 
         val statsLabel = stringResource(R.string.settings_stats_interval)
         add(
@@ -2493,9 +2520,11 @@ private fun OptimiseRow() {
     val summary = remember(progress) { Optimise.summary(context) }
     val measuredAt = remember(progress) { Optimise.measuredAt(context) }
     val running = progress
+    val offline = Prefs.of(context).offline
     DetourActionRow(
         label = stringResource(R.string.rules_optimise),
         hint = when {
+            offline -> stringResource(R.string.rules_optimise_offline)
             running != null ->
                 stringResource(R.string.rules_optimise_running, running.done, running.total)
             measuredAt == 0L -> stringResource(R.string.rules_optimise_hint)
@@ -2510,7 +2539,8 @@ private fun OptimiseRow() {
             if (running != null) R.string.rules_optimise_cancel else R.string.rules_optimise_action,
         ),
         onAction = {
-            if (running != null) Optimise.cancel() else Optimise.start(context)
+            if (running != null) Optimise.cancel()
+            else if (!Prefs.of(context).offline) Optimise.start(context)
         },
     )
 }
