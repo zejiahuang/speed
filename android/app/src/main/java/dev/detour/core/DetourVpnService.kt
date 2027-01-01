@@ -512,16 +512,19 @@ class DetourVpnService : VpnService() {
                     fail(Kernel.lastError() ?: getString(R.string.err_kernel_error), ErrorReport.Reason.KERNEL)
                     break
                 }
+                val power = PowerRuntime.profile(this@DetourVpnService)
 
                 // Re-read every tick so moving the "统计输出间隔" stepper changes a
                 // running tunnel rather than only the next one. A settings read is a
                 // volatile load and a snapshot read; the `step` above is the
                 // expensive call by orders of magnitude.
-                val reportIntervalMs =
-                    Prefs.of(this@DetourVpnService).statsIntervalSeconds.coerceIn(1, 60) * 1000L
+                val reportIntervalMs = PowerPolicy.effectiveStatsIntervalMs(
+                    Prefs.of(this@DetourVpnService).statsIntervalSeconds,
+                    power,
+                )
 
                 val now = System.currentTimeMillis()
-                val rateDue = now - lastRateSample >= RATE_SAMPLE_INTERVAL_MS
+                val rateDue = now - lastRateSample >= power.uiSampleMs
                 val reportDue = now - lastReport >= reportIntervalMs
                 if (!rateDue && !reportDue) continue
 
@@ -573,12 +576,15 @@ class DetourVpnService : VpnService() {
 
             while (isActive) {
                 val current = mitm ?: break
+                val power = PowerRuntime.profile(this@DetourVpnService)
 
                 // Re-read every tick so moving the "统计输出间隔" stepper changes a
                 // running proxy rather than only the next one, exactly as the
                 // tunnel's loop does.
-                val reportIntervalMs =
-                    Prefs.of(this@DetourVpnService).statsIntervalSeconds.coerceIn(1, 60) * 1000L
+                val reportIntervalMs = PowerPolicy.effectiveStatsIntervalMs(
+                    Prefs.of(this@DetourVpnService).statsIntervalSeconds,
+                    power,
+                )
 
                 val now = System.currentTimeMillis()
 
@@ -588,7 +594,7 @@ class DetourVpnService : VpnService() {
                 // removed by another app, the mode still reporting itself connected
                 // while hijacking nothing — is what this looks for; see
                 // `RootHelper.Session.reapplyHostsIfClobbered`.
-                if (now - lastHostsCheck >= HOSTS_CHECK_INTERVAL_MS) {
+                if (now - lastHostsCheck >= power.rootHostsCheckMs) {
                     lastHostsCheck = now
                     val session = rootSession
                     if (session != null && !session.hostsIntact()) {
@@ -604,16 +610,16 @@ class DetourVpnService : VpnService() {
                     }
                 }
 
-                val rateDue = now - lastRateSample >= RATE_SAMPLE_INTERVAL_MS
+                val rateDue = now - lastRateSample >= power.uiSampleMs
                 val reportDue = now - lastReport >= reportIntervalMs
                 if (!rateDue && !reportDue) {
-                    delay(PROXY_POLL_INTERVAL_MS)
+                    delay(power.proxyPollMs)
                     continue
                 }
 
                 val stats = current.stats()
                 if (stats == null) {
-                    delay(PROXY_POLL_INTERVAL_MS)
+                    delay(power.proxyPollMs)
                     continue
                 }
 
@@ -637,7 +643,7 @@ class DetourVpnService : VpnService() {
                         ),
                     )
                 }
-                delay(PROXY_POLL_INTERVAL_MS)
+                delay(power.proxyPollMs)
             }
         }
     }
@@ -665,24 +671,27 @@ class DetourVpnService : VpnService() {
 
             while (isActive) {
                 val current = proxy ?: break
+                val power = PowerRuntime.profile(this@DetourVpnService)
 
                 // Re-read every tick so moving the "统计输出间隔" stepper changes a
                 // running proxy rather than only the next one, exactly as the
                 // tunnel's and root mode's loops do.
-                val reportIntervalMs =
-                    Prefs.of(this@DetourVpnService).statsIntervalSeconds.coerceIn(1, 60) * 1000L
+                val reportIntervalMs = PowerPolicy.effectiveStatsIntervalMs(
+                    Prefs.of(this@DetourVpnService).statsIntervalSeconds,
+                    power,
+                )
 
                 val now = System.currentTimeMillis()
-                val rateDue = now - lastRateSample >= RATE_SAMPLE_INTERVAL_MS
+                val rateDue = now - lastRateSample >= power.uiSampleMs
                 val reportDue = now - lastReport >= reportIntervalMs
                 if (!rateDue && !reportDue) {
-                    delay(PROXY_POLL_INTERVAL_MS)
+                    delay(power.proxyPollMs)
                     continue
                 }
 
                 val stats = current.stats()
                 if (stats == null) {
-                    delay(PROXY_POLL_INTERVAL_MS)
+                    delay(power.proxyPollMs)
                     continue
                 }
 
@@ -706,7 +715,7 @@ class DetourVpnService : VpnService() {
                         ),
                     )
                 }
-                delay(PROXY_POLL_INTERVAL_MS)
+                delay(power.proxyPollMs)
             }
         }
     }
