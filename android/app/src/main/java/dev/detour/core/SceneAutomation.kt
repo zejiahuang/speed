@@ -223,7 +223,7 @@ object SceneAutomationRuntime {
         if (installed) return
         installed = true
         val battery = object : BroadcastReceiver() {
-            override fun onReceive(context: Context?, intent: Intent?) = evaluate(app)
+            override fun onReceive(context: Context?, intent: Intent?) = SceneAutomationEngine.evaluate(app)
         }
         runCatching {
             ContextCompat.registerReceiver(app, battery, IntentFilter(Intent.ACTION_BATTERY_CHANGED), ContextCompat.RECEIVER_NOT_EXPORTED)
@@ -236,14 +236,14 @@ object SceneAutomationRuntime {
         runCatching {
             (app.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager).registerDefaultNetworkCallback(callback)
         }
-        evaluate(app)
+        SceneAutomationEngine.evaluate(app)
     }
 
     private fun schedule(app: Application) {
         main.post {
             if (pending) return@post
             pending = true
-            main.postDelayed({ pending = false; evaluate(app) }, 250L)
+            main.postDelayed({ pending = false; SceneAutomationEngine.evaluate(app) }, 250L)
         }
     }
 
