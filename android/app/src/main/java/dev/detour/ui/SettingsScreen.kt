@@ -73,6 +73,8 @@ import dev.detour.core.PowerStore
 import dev.detour.core.RuleSource
 import dev.detour.core.RulesRepository
 import dev.detour.core.SettingsBackup
+import dev.detour.core.SplitTunnelMode
+import dev.detour.core.SplitTunnelStore
 import dev.detour.core.WallpaperStore
 import dev.detour.ui.components.DetourActionRow
 import dev.detour.ui.components.DetourAlertDialog
@@ -95,6 +97,7 @@ import dev.detour.ui.components.DetourSegmentedRow
 import dev.detour.ui.components.DetourSliderRow
 import dev.detour.ui.components.DetourStepperRow
 import dev.detour.ui.components.DetourToggleRow
+import dev.detour.ui.components.SplitTunnelDialog
 import dev.detour.ui.theme.LocalDetourMotion
 import dev.detour.ui.theme.LocalDetourSpacing
 import androidx.compose.ui.draw.drawBehind
@@ -357,6 +360,9 @@ fun SettingsScreen(
     val resources = LocalResources.current
     val prefs = Prefs.of(context)
     var powerMode by remember { mutableStateOf(PowerStore.get(context)) }
+    var splitMode by remember { mutableStateOf(SplitTunnelStore.getMode(context)) }
+    var splitPackages by remember { mutableStateOf(SplitTunnelStore.getPackages(context)) }
+    var showSplitDialog by remember { mutableStateOf(false) }
     val status by KernelState.status.collectAsState()
     // `pending` is a question about the *running* engine, so it is only asked while
     // one is running — and only in VPN mode. Proxy mode takes no kernel settings at
@@ -767,6 +773,23 @@ fun SettingsScreen(
                     hint = autoConnectHint,
                     checked = prefs.autoConnect,
                     onChange = { prefs.updateAutoConnect(it) },
+                )
+            },
+        )
+
+        val splitTitle = stringResource(R.string.split_tunnel_title)
+        val splitSummary = when (splitMode) {
+            SplitTunnelMode.OFF -> stringResource(R.string.split_tunnel_summary_off)
+            SplitTunnelMode.EXCLUDE -> stringResource(R.string.split_tunnel_summary_exclude, splitPackages.size)
+            SplitTunnelMode.INCLUDE -> stringResource(R.string.split_tunnel_summary_include, splitPackages.size)
+        }
+        add(
+            SettingsRow(SettingsPage.CONNECTION, listOf(splitTitle, splitSummary)) {
+                DetourActionRow(
+                    label = splitTitle,
+                    hint = splitSummary,
+                    actionLabel = stringResource(R.string.split_tunnel_configure),
+                    onClick = { showSplitDialog = true },
                 )
             },
         )
@@ -1928,6 +1951,37 @@ fun SettingsScreen(
             pending = pending,
             onRestart = onRestart,
             onClose = { onNavigate(null) },
+        )
+    }
+
+    if (showSplitDialog) {
+        SplitTunnelDialog(
+            initialMode = splitMode,
+            initialPackages = splitPackages,
+            onDismiss = { showSplitDialog = false },
+            onApply = { mode, packages ->
+                SplitTunnelStore.save(context, mode, packages)
+                splitMode = mode
+                splitPackages = packages
+                showSplitDialog = false
+                // Package lists are fixed when the interface is established. A
+                // running VPN therefore has to reconnect; proxy/root do not use
+                // this routing and are left alone.
+                if (status.phase == KernelState.Phase.ON && status.mode == KernelState.Mode.VPN) {
+                    context.startService(DetourVpnService.restartIntent(context, status.mode))
+                    Toast.makeText(
+                        context,
+                        resources.getString(R.string.split_tunnel_reconnecting),
+                        Toast.LENGTH_SHORT,
+                    ).show()
+                } else {
+                    Toast.makeText(
+                        context,
+                        resources.getString(R.string.split_tunnel_saved),
+                        Toast.LENGTH_SHORT,
+                    ).show()
+                }
+            },
         )
     }
 
