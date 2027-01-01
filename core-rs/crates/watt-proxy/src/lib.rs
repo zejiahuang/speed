@@ -712,11 +712,6 @@ fn handle(mut client: TcpStream, router: &Mutex<Router>, stats: &Stats) -> io::R
         opening
     };
 
-    // Counted here, at the point the relay takes over, rather than when the
-    // connection opened: a request that was answered `502`, or a CONNECT client
-    // that vanished before sending its opening bytes, never became a session.
-    stats.served.fetch_add(1, Ordering::Relaxed);
-
     // Timeouts are the relay's business: it needs a deadline on the upstream
     // until the first byte arrives, and none afterwards.
     let relayed = relay(
@@ -740,7 +735,13 @@ fn handle(mut client: TcpStream, router: &Mutex<Router>, stats: &Stats) -> io::R
         stats,
     );
     let copied = relayed.result;
-    if !tunnelled && !relayed.replied {
+    if tunnelled || relayed.replied {
+        // A CONNECT session was served once its tunnel response went out. An
+        // ordinary HTTP exchange counts only after an upstream byte arrived:
+        // a silent candidate chain ends in a clean 502 and is a dial failure,
+        // not a served request.
+        stats.served.fetch_add(1, Ordering::Relaxed);
+    } else {
         // Ordinary HTTP: nothing from an upstream has reached the client, so a
         // silent candidate chain is still a clean 502 rather than a truncated
         // success. A CONNECT already sent its 200 and can only close.
@@ -2105,7 +2106,7 @@ mod tests {
 
     fn local_rule(domain: &str, ip: &str) -> watt_rules::RuleSet {
         let doc = format!(
-            r#"{{"version":"test","groups":[{{"group":"g","entries":[
+            r#"{{"meta":{{"version":"test"}},"groups":[{{"group":"g","entries":[
                 {{"id":"1","name":"local","domains":["{domain}"],
                  "ips":["{ip}"],"port":"443","isPlaceholder":false}}
             ]}}]}}"#
