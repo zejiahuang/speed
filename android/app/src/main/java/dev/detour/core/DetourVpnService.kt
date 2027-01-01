@@ -539,11 +539,15 @@ class DetourVpnService : VpnService() {
 
             while (isActive) {
                 val current = engine ?: break
-                if (current.step() < 0) {
+                // The wait itself follows the live power profile: short when
+                // foreground traffic wants a responsive UI, longer while the
+                // screen is off or Saver is active. New readiness still wakes
+                // the poll early; this is a ceiling, not a sleep.
+                val power = PowerRuntime.profile(this@DetourVpnService)
+                if (current.step(power.rustMaxWaitMs.toInt()) < 0) {
                     fail(Kernel.lastError() ?: getString(R.string.err_kernel_error), ErrorReport.Reason.KERNEL)
                     break
                 }
-                val power = PowerRuntime.profile(this@DetourVpnService)
 
                 // Re-read every tick so moving the "统计输出间隔" stepper changes a
                 // running tunnel rather than only the next one. A settings read is a

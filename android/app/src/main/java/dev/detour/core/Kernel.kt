@@ -479,7 +479,7 @@ object Kernel {
     private external fun nativeMitmStats(handle: Long, out: LongArray): Int
     private external fun nativeMitmStop(handle: Long)
 
-    private external fun nativeStep(handle: Long): Int
+    private external fun nativeStepForMillis(handle: Long, waitMs: Int): Int
     private external fun nativeReplaceRules(handle: Long, rules: ByteArray): Int
     private external fun nativeStats(handle: Long, out: LongArray): Int
     private external fun nativeIpStats(handle: Long): String?
@@ -521,11 +521,16 @@ object Kernel {
 
         val isOpen: Boolean get() = handle.get() != 0L
 
-        /** One pass over the tunnel. Returns the packets emitted, or -1. */
-        fun step(): Int {
+        /**
+         * One pass over the tunnel, waiting at most [maxWaitMs] for activity.
+         * Returns the packets emitted, or -1. The native boundary clamps the
+         * budget to 5..250 ms, so an aggressive power profile cannot spin the
+         * CPU and a saver profile cannot hold shutdown hostage.
+         */
+        fun step(maxWaitMs: Int = 100): Int {
             val h = handle.get()
             if (h == 0L) return -1
-            return nativeStep(h)
+            return nativeStepForMillis(h, maxWaitMs)
         }
 
         /** Swap the rule document. Returns true when the kernel accepted it. */

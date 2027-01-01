@@ -739,7 +739,22 @@ fn parse_rules(document: &[u8]) -> Result<RuleSet, String> {
     RuleSet::from_slice(document, RuleSource::Provided).map_err(|err| err.to_string())
 }
 
+/// Bounds for the native poll wait. The shell chooses a budget from the active
+/// power profile; the native boundary still enforces a floor (so a zero never
+/// turns the event loop into a busy spin) and a ceiling (so a stale or hostile
+/// caller cannot delay shutdown and counter reporting indefinitely).
+pub(crate) const MIN_STEP_WAIT_MS: u32 = 5;
+pub(crate) const MAX_STEP_WAIT_MS: u32 = 250;
+
+pub(crate) fn bounded_step_wait_ms(requested: u32) -> u32 {
+    requested.clamp(MIN_STEP_WAIT_MS, MAX_STEP_WAIT_MS)
+}
+
 pub(crate) fn step(engine: &mut WattEngine) -> i32 {
+    step_with_wait(engine, 100)
+}
+
+pub(crate) fn step_with_wait(engine: &mut WattEngine, requested_wait_ms: u32) -> i32 {
     // Claim the engine before touching it. `free` may be running on another
     // thread right now — see `WattEngine::in_flight` — and the only safe answer
     // when it is, is to do nothing at all.
@@ -749,7 +764,9 @@ pub(crate) fn step(engine: &mut WattEngine) -> i32 {
     }
 
     let result = match catch_unwind(AssertUnwindSafe(|| {
-        engine.engine.step(Duration::from_millis(100))
+        engine
+            .engine
+            .step(Duration::from_millis(bounded_step_wait_ms(requested_wait_ms) as u64))
     })) {
         Ok(Ok(count)) => count as i32,
         Ok(Err(err)) => {
@@ -1098,6 +1115,24 @@ pub unsafe extern "C" fn watt_engine_step(engine: *mut WattEngine) -> c_int {
         return -1;
     }
     step(&mut *engine)
+}
+
+/// Run one pass with an explicit upper bound on the poll wait, in milliseconds.
+/// The value is clamped to [MIN_STEP_WAIT_MS, MAX_STEP_WAIT_MS]. Returns -1 on
+/// failure, including a NULL engine, exactly like [`watt_engine_step`].
+///
+/// # Safety
+/// `engine` must be a live pointer returned by [`watt_engine_new`].
+#[no_mangle]
+pub unsafe extern "C" fn watt_engine_step_for_millis(
+    engine: *mut WattEngine,
+    wait_ms: u32,
+) -> c_int {
+    if engine.is_null() {
+        set_last_error("watt_engine_step_for_millis called with a NULL engine");
+        return -1;
+    }
+    step_with_wait(&mut *engine, wait_ms)
 }
 
 /// Swap in a new rule document, without disturbing flows already running.
@@ -2995,5 +3030,19 @@ mod tests {
         assert_eq!(unsafe { watt_mitm_stats(token as *mut WattMitm, &mut out) }, -1);
         assert!(unsafe { watt_mitm_ca_pem(token as *mut WattMitm) }.is_null());
         let _ = std::fs::remove_dir_all(directory);
+    }
+}
+
+#[cfg(test)]
+mod power_wait_tests {
+    use super::{bounded_step_wait_ms, MAX_STEP_WAIT_MS, MIN_STEP_WAIT_MS};
+
+    #[test]
+    fn adaptive_wait_never_spins_or_exceeds_shutdown_budget() {
+        assert_eq!(bounded_step_wait_ms(0), MIN_STEP_WAIT_MS);
+        assert_eq!(bounded_step_wait_ms(10), 10);
+        assert_eq!(bounded_step_wait_ms(20), 20);
+        assert_eq!(bounded_step_wait_ms(250), MAX_STEP_WAIT_MS);
+        assert_eq!(bounded_step_wait_ms(u32::MAX), MAX_STEP_WAIT_MS);
     }
 }

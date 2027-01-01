@@ -211,6 +211,24 @@ pub extern "system" fn Java_dev_detour_core_Kernel_nativeStep(
     result
 }
 
+/// Power-aware variant of `nativeStep`: wait up to the shell's chosen budget.
+/// Negative values are treated as zero and clamped again in the native core.
+#[no_mangle]
+pub extern "system" fn Java_dev_detour_core_Kernel_nativeStepForMillis(
+    _env: JNIEnv,
+    _class: JClass,
+    handle: jlong,
+    wait_ms: jint,
+) -> jint {
+    let Some(claim) = (unsafe { claim_engine(handle) }) else {
+        return -1;
+    };
+    let engine = unsafe { &mut *(handle as *mut WattEngine) };
+    let result = crate::step_with_wait(engine, wait_ms.max(0) as u32) as jint;
+    drop(claim);
+    result
+}
+
 #[no_mangle]
 pub extern "system" fn Java_dev_detour_core_Kernel_nativeReplaceRules(
     mut env: JNIEnv,
