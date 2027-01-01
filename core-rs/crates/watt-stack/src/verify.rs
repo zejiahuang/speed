@@ -195,7 +195,7 @@ impl Verdicts {
                 ),
             };
             if age <= ttl {
-                rows.push((host.clone(), *address, state, age));
+                rows.push((host.clone(), address, state, age));
             }
         }
         rows
