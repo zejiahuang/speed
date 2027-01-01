@@ -1,5 +1,7 @@
 package dev.detour.ui
 
+import android.content.Context
+import android.content.SharedPreferences
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -367,6 +369,19 @@ fun SettingsScreen(
     val resources = LocalResources.current
     val prefs = Prefs.of(context)
     var powerMode by remember { mutableStateOf(PowerStore.get(context)) }
+    // Automatic scenes change the stored power mode from a broadcast receiver,
+    // outside this screen. Keep the visible value in step so an unplug/restore
+    // is reflected immediately instead of only after leaving and reopening.
+    val powerPreferences = remember(context) {
+        context.applicationContext.getSharedPreferences("detour.prefs", Context.MODE_PRIVATE)
+    }
+    DisposableEffect(powerPreferences) {
+        val listener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
+            if (key == null || key == PowerStore.KEY) powerMode = PowerStore.get(context)
+        }
+        powerPreferences.registerOnSharedPreferenceChangeListener(listener)
+        onDispose { powerPreferences.unregisterOnSharedPreferenceChangeListener(listener) }
+    }
     var splitMode by remember { mutableStateOf(SplitTunnelStore.getMode(context)) }
     var splitPackages by remember { mutableStateOf(SplitTunnelStore.getPackages(context)) }
     var showSplitDialog by remember { mutableStateOf(false) }
