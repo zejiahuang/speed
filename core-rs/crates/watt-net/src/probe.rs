@@ -91,11 +91,23 @@ pub enum Probe {
     Inconclusive,
 }
 
+/// Whether a destination port is expected to speak TLS.
+///
+/// Port 80 is the registered plain-HTTP port. Probing it for a certificate
+/// would send a TLS ClientHello to an HTTP server and read the resulting
+/// refusal or timeout as evidence against the address, which it is not.
+pub fn tls_expected(port: u16) -> bool {
+    port != 80
+}
+
 /// Ask `target` for its certificate and check it against `host`.
 ///
 /// `host` is the name the client put in its CONNECT line — the name its TLS
 /// session will use as SNI and the name it will verify against.
 pub fn check(target: SocketAddr, host: &str) -> Probe {
+    if !tls_expected(target.port()) {
+        return Probe::Inconclusive;
+    }
     let deadline = Instant::now() + PROBE_TIMEOUT;
     match ask(target, host, deadline) {
         Ok(Answer::Certificate(names)) => {

@@ -265,18 +265,6 @@ impl UdpRelay {
             datagram.dst_port,
         );
 
-        // An established conversation just takes the datagram.
-        if let Some(flow) = self.flows.get_mut(&key) {
-            if flow.queue_upstream(datagram.payload, self.tuning.buffer_limit) {
-                flow.last_activity = now;
-                stats.bytes_client_to_upstream += datagram.payload.len() as u64;
-                stats.udp_datagrams_reused += 1;
-            } else {
-                stats.udp_datagrams_dropped += 1;
-            }
-            return true;
-        }
-
         let is_dns = datagram.dst_port == DNS_PORT;
         if is_dns {
             stats.dns_queries += 1;
@@ -310,6 +298,22 @@ impl UdpRelay {
                 }
                 LocalAnswer::NotAnswerable | LocalAnswer::Ignored => {}
             }
+        }
+
+        // Only non-DNS traffic (or a DNS packet that fell through all of the
+        // above) reaches the raw relay. Established-flow reuse must come after
+        // DNS interception: otherwise the second query on a 5-tuple that was
+        // first opened as raw DNS would bypass rule answers, DoH and
+        // observe_dns entirely. Every DNS packet is inspected as DNS first.
+        if let Some(flow) = self.flows.get_mut(&key) {
+            if flow.queue_upstream(datagram.payload, self.tuning.buffer_limit) {
+                flow.last_activity = now;
+                stats.bytes_client_to_upstream += datagram.payload.len() as u64;
+                stats.udp_datagrams_reused += 1;
+            } else {
+                stats.udp_datagrams_dropped += 1;
+            }
+            return true;
         }
 
         let decision = planner.decide(now, requested);

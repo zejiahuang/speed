@@ -28,13 +28,14 @@
 //!   as the call returns.
 
 use std::cell::RefCell;
+use std::collections::HashMap;
 use std::ffi::{c_char, c_int, c_void, CStr, CString};
 use std::net::{IpAddr, SocketAddr, TcpListener, ToSocketAddrs};
 use std::os::unix::io::RawFd;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::ptr;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
@@ -1450,15 +1451,35 @@ pub unsafe extern "C" fn watt_free_buffer(buffer: *mut u8, len: usize) {
 /// set: the proxy has no tunnel, no protector and no data plane of its own, and
 /// pretending otherwise would mean a struct where half the fields are `None` in
 /// either mode.
+///
+/// # Why this is an opaque token rather than a pointer to the state
+///
+/// The shell shares a proxy handle between threads: the service stops it while a
+/// rule-reload coroutine is still calling `replace_rules`, while the UI polls
+/// `stats`, and while the root helper reads `ca_pem`. A raw pointer to a boxed
+/// struct cannot survive that: a reader that arrives after `stop` has dropped
+/// the box would dereference freed memory before it could even ask whether the
+/// handle was still open. The `InFlight` gate on its own does not help there,
+/// because reaching the gate is already the use-after-free.
+///
+/// So a handle value is only ever a key into a process-wide registry. The value
+/// returned by [`watt_proxy_start`] is never dereferenced. Every accessor looks
+/// the key up under the registry lock, takes a counted lease on the entry, and
+/// only then touches the state. `stop` removes the entry under the same lock
+/// (so every later lookup is refused, including a second stop), shuts the gate,
+/// and waits for the accepted leases to drain before joining the worker and
+/// dropping its own reference. The entry itself is reference-counted, so even a
+/// caller that ignores the rejection protocol and keeps the old handle value
+/// cannot reach freed memory: at worst it gets `None` and a "not running" error.
 pub struct WattProxy {
+    _private: (),
+}
+
+/// The state behind one live [`WattProxy`] token.
+struct ProxyEntry {
     stop: Arc<AtomicBool>,
-    worker: Option<JoinHandle<()>>,
+    worker: Mutex<Option<JoinHandle<()>>>,
     port: u16,
-    /// This proxy's own identity, for the same reason [`WattEngine::free_id`]
-    /// exists: proxy handles are created and stopped once per session, so an
-    /// address they recycle is just as ordinary as one a tunnel recycles, and
-    /// the guard they share must not confuse the two.
-    free_id: FreeId,
     /// The same `Arc` the serve loop holds, so the rules can be swapped while it
     /// runs. Without this the handle could only be stopped, never retargeted —
     /// and a rule switch in proxy mode would appear to do nothing until the user
@@ -1469,6 +1490,65 @@ pub struct WattProxy {
     /// numbers from the handle the shell already holds rather than needing a
     /// second one.
     stats: Arc<watt_proxy::Stats>,
+    /// Counts accessors that have been accepted and have not yet returned.
+    /// `stop` closes it and waits for it to reach zero before dropping the
+    /// entry. `enter` is always called while the registry lock is held, and
+    /// `stop` removes the entry under that same lock before closing the gate,
+    /// so a reader can never be accepted after the drain has begun.
+    in_flight: InFlight,
+}
+
+/// A counted lease on a live proxy entry. Dropping it gives the claim back.
+struct ProxyLease {
+    entry: Arc<ProxyEntry>,
+}
+
+impl Drop for ProxyLease {
+    fn drop(&mut self) {
+        self.entry.in_flight.leave();
+    }
+}
+
+fn proxy_registry() -> &'static Mutex<HashMap<usize, Arc<ProxyEntry>>> {
+    static REGISTRY: OnceLock<Mutex<HashMap<usize, Arc<ProxyEntry>>>> = OnceLock::new();
+    REGISTRY.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+/// Mint a handle value that is unique for the lifetime of the process and is
+/// never reused. Reuse is what makes stale handles dangerous even with a
+/// registry: a late reader holding an old value must not be mistaken for the
+/// owner of a newer proxy that happens to have the same address.
+fn next_handle_token() -> usize {
+    static NEXT: AtomicUsize = AtomicUsize::new(0x1000);
+    loop {
+        let token = NEXT.fetch_add(16, Ordering::Relaxed);
+        if token != 0 {
+            return token;
+        }
+    }
+}
+
+fn lease_proxy(handle: *mut WattProxy) -> Option<ProxyLease> {
+    if handle.is_null() {
+        return None;
+    }
+    let registry = proxy_registry()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let entry = registry.get(&(handle as usize))?.clone();
+    // Still under the registry lock: `stop` cannot remove the entry and start
+    // draining between this lookup and this claim.
+    if !entry.in_flight.enter() {
+        return None;
+    }
+    Some(ProxyLease { entry })
+}
+
+/// Snapshot the proxy's counters for a caller that is not going through the C
+/// accessor (the JNI bridge). Returns `None` once the handle has been stopped.
+#[cfg_attr(not(feature = "jni-bridge"), allow(dead_code))]
+pub(crate) fn proxy_stats_snapshot(handle: *mut WattProxy) -> Option<WattProxyStats> {
+    lease_proxy(handle).map(|lease| collect_proxy_stats(&lease.entry.stats))
 }
 
 /// Start a local HTTP proxy on `port`, serving `rules`.
@@ -1539,14 +1619,22 @@ pub unsafe extern "C" fn watt_proxy_start(
             })
             .map_err(|err| format!("spawning the proxy thread: {err}"))?;
 
-        Ok(Box::into_raw(Box::new(WattProxy {
+        let entry = Arc::new(ProxyEntry {
             stop,
-            worker: Some(worker),
+            worker: Mutex::new(Some(worker)),
             port: bound,
-            free_id: next_free_id(),
             router: handle_router,
             stats,
-        })))
+            in_flight: InFlight::new(),
+        });
+        // A token, not the address of `entry`: the registry owns the entry and
+        // the token is only ever used as its key.
+        let token = next_handle_token();
+        proxy_registry()
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .insert(token, entry);
+        Ok(token as *mut WattProxy)
     }));
 
     match started {
@@ -1597,7 +1685,11 @@ pub unsafe extern "C" fn watt_proxy_replace_rules(
             return -1;
         }
     };
-    match (*proxy).router.lock() {
+    let Some(lease) = lease_proxy(proxy) else {
+        set_last_error("the proxy is not running");
+        return -1;
+    };
+    match lease.entry.router.lock() {
         Ok(mut router) => {
             router.replace_rules(parsed);
             0
@@ -1622,10 +1714,10 @@ pub unsafe extern "C" fn watt_proxy_replace_rules(
 /// `proxy` must be a live handle from [`watt_proxy_start`].
 #[no_mangle]
 pub unsafe extern "C" fn watt_proxy_port(proxy: *mut WattProxy) -> c_int {
-    if proxy.is_null() {
-        return 0;
+    match lease_proxy(proxy) {
+        Some(lease) => lease.entry.port as c_int,
+        None => 0,
     }
-    (*proxy).port as c_int
 }
 
 /// Copy the no-root proxy's counters out. Returns 0 on success, -1 on failure.
@@ -1643,7 +1735,11 @@ pub unsafe extern "C" fn watt_proxy_stats(
         set_last_error("watt_proxy_stats needs both a proxy and an output");
         return -1;
     }
-    *out = collect_proxy_stats(&(*proxy).stats);
+    let Some(lease) = lease_proxy(proxy) else {
+        set_last_error("the proxy is not running");
+        return -1;
+    };
+    *out = collect_proxy_stats(&lease.entry.stats);
     0
 }
 
@@ -1660,21 +1756,37 @@ pub unsafe extern "C" fn watt_proxy_stop(proxy: *mut WattProxy) {
     if proxy.is_null() {
         return;
     }
-    // See `watt_engine_free` for why this check exists and why it is here
-    // rather than only in the shell. The id is read before the box is
-    // reconstructed so the claim is on this proxy, not on its address — a
-    // stopped proxy's address is recycled by the next `watt_proxy_start` just as
-    // readily as a freed engine's is.
-    let free_id = (*proxy).free_id;
-    if !claim_for_free(free_id) {
+    // Removing the entry under the registry lock is the double-stop guard: the
+    // first stop takes the entry, every later stop (and every accessor arriving
+    // from now on) finds nothing. The token is never dereferenced, so even a
+    // handle whose stop already completed cannot touch freed memory here.
+    let entry = proxy_registry()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .remove(&(proxy as usize));
+    let Some(entry) = entry else {
         log::error!(
-            "watt: refusing to stop a proxy that was already stopped ({proxy:p}, id {free_id:?})"
+            "watt: refusing to stop a proxy that is not running or was already stopped \
+             ({proxy:p})"
         );
         return;
+    };
+    // No new reader can be accepted now (the entry is out of the registry).
+    // Close the gate and wait for the readers that were already accepted. This
+    // loop holds no lock the readers need, so it cannot deadlock against them.
+    if !entry.in_flight.close_and_drain(FREE_SPIN_LIMIT) {
+        // The entry is reference-counted, so the readers still inside keep it
+        // alive and the worker does not touch it; there is nothing unsafe to
+        // leak. Log it because a reader stuck this long is itself a bug.
+        log::error!("watt: a proxy accessor was still running while the proxy was stopped");
     }
-    let mut boxed = Box::from_raw(proxy);
-    boxed.stop.store(true, Ordering::SeqCst);
-    if let Some(worker) = boxed.worker.take() {
+    entry.stop.store(true, Ordering::SeqCst);
+    let worker = entry
+        .worker
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .take();
+    if let Some(worker) = worker {
         // Joined rather than detached: the caller is about to tear down whatever
         // the proxy was using, and a worker still holding a listener would keep
         // the port occupied past the point the caller believes it is free.
@@ -1691,14 +1803,54 @@ pub unsafe extern "C" fn watt_proxy_stop(proxy: *mut WattProxy) {
 /// the one that has to install its certificate and the PEM is only reachable
 /// through the authority.
 pub struct WattMitm {
+    _private: (),
+}
+
+/// The state behind one live [`WattMitm`] token. Same lifetime design as
+/// [`ProxyEntry`]: the token is a registry key, never a dereferenceable pointer,
+/// and `watt_mitm_stop` removes it before draining accepted readers and
+/// dropping the proxy (whose own `Drop` stops and joins the accept loop).
+struct MitmEntry {
     proxy: watt_mitm::Proxy,
     ca: Arc<watt_mitm::Authority>,
     port: u16,
-    /// This proxy's own identity, for the same reason [`WattProxy::free_id`]
-    /// exists: MITM handles are created and stopped once per session, and an
-    /// address they recycle is ordinary, so the guard they share must not
-    /// confuse one with another.
-    free_id: FreeId,
+    in_flight: InFlight,
+}
+
+/// A counted lease on a live MITM entry.
+struct MitmLease {
+    entry: Arc<MitmEntry>,
+}
+
+impl Drop for MitmLease {
+    fn drop(&mut self) {
+        self.entry.in_flight.leave();
+    }
+}
+
+fn mitm_registry() -> &'static Mutex<HashMap<usize, Arc<MitmEntry>>> {
+    static REGISTRY: OnceLock<Mutex<HashMap<usize, Arc<MitmEntry>>>> = OnceLock::new();
+    REGISTRY.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn lease_mitm(handle: *mut WattMitm) -> Option<MitmLease> {
+    if handle.is_null() {
+        return None;
+    }
+    let registry = mitm_registry()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let entry = registry.get(&(handle as usize))?.clone();
+    if !entry.in_flight.enter() {
+        return None;
+    }
+    Some(MitmLease { entry })
+}
+
+/// Snapshot the MITM proxy's counters for the JNI bridge. `None` once stopped.
+#[cfg_attr(not(feature = "jni-bridge"), allow(dead_code))]
+pub(crate) fn mitm_stats_snapshot(handle: *mut WattMitm) -> Option<WattMitmStats> {
+    lease_mitm(handle).map(|lease| collect_mitm_stats(&lease.entry.proxy))
 }
 
 /// Start the root-mode reverse proxy on `port`, serving `rules`, with the
@@ -1764,12 +1916,18 @@ pub unsafe extern "C" fn watt_mitm_start(
         let (proxy, ca) = watt_mitm::start_with_ca(bind, parsed, std::path::Path::new(&directory))
             .map_err(|err| format!("starting the mitm proxy on {bind}: {err}"))?;
         let bound = proxy.addr().port();
-        Ok(Box::into_raw(Box::new(WattMitm {
+        let entry = Arc::new(MitmEntry {
             proxy,
             ca,
             port: bound,
-            free_id: next_free_id(),
-        })))
+            in_flight: InFlight::new(),
+        });
+        let token = next_handle_token();
+        mitm_registry()
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .insert(token, entry);
+        Ok(token as *mut WattMitm)
     }));
 
     match started {
@@ -1819,7 +1977,11 @@ pub unsafe extern "C" fn watt_mitm_replace_rules(
             return -1;
         }
     };
-    if (*handle).proxy.replace_rules(parsed) {
+    let Some(lease) = lease_mitm(handle) else {
+        set_last_error("the mitm proxy is not running");
+        return -1;
+    };
+    if lease.entry.proxy.replace_rules(parsed) {
         0
     } else {
         // A poisoned lock means a previous holder panicked mid-update, leaving
@@ -1839,10 +2001,10 @@ pub unsafe extern "C" fn watt_mitm_replace_rules(
 /// `handle` must be a live handle from [`watt_mitm_start`].
 #[no_mangle]
 pub unsafe extern "C" fn watt_mitm_port(handle: *mut WattMitm) -> c_int {
-    if handle.is_null() {
-        return 0;
+    match lease_mitm(handle) {
+        Some(lease) => lease.entry.port as c_int,
+        None => 0,
     }
-    (*handle).port as c_int
 }
 
 /// The CA certificate in PEM, for the root helper to install in the system trust
@@ -1857,10 +2019,13 @@ pub unsafe extern "C" fn watt_mitm_port(handle: *mut WattMitm) -> c_int {
 /// `handle` must be a live handle from [`watt_mitm_start`].
 #[no_mangle]
 pub unsafe extern "C" fn watt_mitm_ca_pem(handle: *mut WattMitm) -> *mut c_char {
-    if handle.is_null() {
+    let Some(lease) = lease_mitm(handle) else {
+        if !handle.is_null() {
+            set_last_error("the mitm proxy is not running");
+        }
         return ptr::null_mut();
-    }
-    let mut bytes = (*handle).ca.certificate_pem().as_bytes().to_vec();
+    };
+    let mut bytes = lease.entry.ca.certificate_pem().as_bytes().to_vec();
     // NUL-terminate so a C caller can read it as a string. The same boxed-slice
     // form `watt_engine_ip_stats` hands out, so `watt_free_buffer`'s
     // `Vec::from_raw_parts(buffer, len, len)` reconstructs exactly what leaked.
@@ -1886,7 +2051,11 @@ pub unsafe extern "C" fn watt_mitm_stats(
         set_last_error("watt_mitm_stats needs both a proxy and an output");
         return -1;
     }
-    *out = collect_mitm_stats(&(*handle).proxy);
+    let Some(lease) = lease_mitm(handle) else {
+        set_last_error("the mitm proxy is not running");
+        return -1;
+    };
+    *out = collect_mitm_stats(&lease.entry.proxy);
     0
 }
 
@@ -1903,20 +2072,29 @@ pub unsafe extern "C" fn watt_mitm_stop(handle: *mut WattMitm) {
     if handle.is_null() {
         return;
     }
-    // See `watt_proxy_stop` for why this check exists and why it is here rather
-    // than only in the shell: the id is read before the box is reconstructed, so
-    // the claim is on this proxy rather than on its address.
-    let free_id = (*handle).free_id;
-    if !claim_for_free(free_id) {
+    // Same registry discipline as `watt_proxy_stop`: remove first (that is the
+    // double-stop guard and rejects every later accessor), then wait for the
+    // readers already accepted before dropping the proxy. No lock a reader needs
+    // is held while draining or joining.
+    let entry = mitm_registry()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .remove(&(handle as usize));
+    let Some(entry) = entry else {
         log::error!(
-            "watt: refusing to stop a mitm proxy that was already stopped ({handle:p}, \
-             id {free_id:?})"
+            "watt: refusing to stop a mitm proxy that is not running or was already stopped \
+             ({handle:p})"
         );
         return;
+    };
+    if !entry.in_flight.close_and_drain(FREE_SPIN_LIMIT) {
+        log::error!("watt: a mitm accessor was still running while the proxy was stopped");
     }
     // Dropping the box stops the listener: `Proxy`'s `Drop` sets the stop flag
-    // and joins the accept loop, and the authority drops with the handle.
-    drop(Box::from_raw(handle));
+    // and joins the accept loop, and the authority drops with the entry. Any
+    // reader that somehow outlived the drain still holds an `Arc`, so the proxy
+    // is not actually dropped until that reader has finished.
+    drop(entry);
 }
 
 #[cfg(test)]
@@ -2510,5 +2688,302 @@ mod tests {
         assert_eq!(json_float(1.0, 3), "1");
         assert_eq!(json_float(247.2999, 3), "247.3");
         assert_eq!(json_float(0.0, 3), "0");
+    }
+
+    // ---- FFI handle lifetime regressions ---------------------------------
+
+    #[test]
+    fn proxy_stop_waits_for_an_accepted_accessor_before_releasing_the_handle() {
+        // Deterministic half of the lifetime fix: hold a lease directly (the
+        // same thing every accessor takes), start `stop`, and prove that stop
+        // neither completes nor lets new readers in until the accepted one has
+        // left. No timing assumptions about the race itself are needed beyond
+        // "a stop that is correctly waiting has not returned within 150ms".
+        let proxy = unsafe { watt_proxy_start(0, DOC.as_ptr(), DOC.len()) };
+        assert!(!proxy.is_null(), "{:?}", last_error());
+        let lease = lease_proxy(proxy).expect("a fresh handle is live");
+
+        let token = proxy as usize;
+        let (done_tx, done_rx) = std::sync::mpsc::channel();
+        let stopper = thread::spawn(move || {
+            unsafe { watt_proxy_stop(token as *mut WattProxy) };
+            let _ = done_tx.send(());
+        });
+
+        assert!(
+            done_rx.recv_timeout(Duration::from_millis(150)).is_err(),
+            "stop must wait for an accepted accessor instead of freeing under it"
+        );
+
+        // The accepted reader still holds a live, consistent entry.
+        let mut stats = WattProxyStats::default();
+        assert_eq!(unsafe { watt_proxy_stats(proxy, &mut stats) }, -1);
+        // A reader arriving after stop claimed the handle is rejected: the
+        // entry is already out of the registry while the drain is in progress.
+        assert_eq!(unsafe { watt_proxy_port(proxy) }, 0);
+        assert_eq!(
+            unsafe { watt_proxy_replace_rules(proxy, OTHER_DOC.as_ptr(), OTHER_DOC.len()) },
+            -1
+        );
+
+        drop(lease);
+        done_rx
+            .recv_timeout(Duration::from_secs(5))
+            .expect("stop completes once the accepted accessor has left");
+        stopper.join().unwrap();
+
+        // Every accessor is still refused after stop, and a second stop is a
+        // harmless no-op rather than a double free.
+        assert_eq!(unsafe { watt_proxy_port(proxy) }, 0);
+        assert_eq!(unsafe { watt_proxy_stats(proxy, &mut stats) }, -1);
+        assert_eq!(
+            unsafe { watt_proxy_replace_rules(proxy, DOC.as_ptr(), DOC.len()) },
+            -1
+        );
+        unsafe { watt_proxy_stop(proxy) };
+    }
+
+    #[test]
+    fn proxy_accessors_racing_stop_are_served_or_refused_but_never_use_freed_memory() {
+        // The threaded half: every accessor is hammered from several threads
+        // while another thread stops the proxy. The barriers make sure each
+        // reader has been accepted at least once before stop begins; after stop
+        // joins, all three accessors must be refused. A use-after-free would
+        // show up as a crash or a bogus success after stop, not as a timing
+        // assertion.
+        let proxy = unsafe { watt_proxy_start(0, DOC.as_ptr(), DOC.len()) };
+        assert!(!proxy.is_null(), "{:?}", last_error());
+        let token = proxy as usize;
+        let readers = 6usize;
+        let ready = Arc::new(std::sync::Barrier::new(readers + 1));
+        let go = Arc::new(std::sync::Barrier::new(readers + 1));
+
+        let mut threads = Vec::new();
+        for _ in 0..readers {
+            let ready = Arc::clone(&ready);
+            let go = Arc::clone(&go);
+            threads.push(thread::spawn(move || {
+                let handle = token as *mut WattProxy;
+                let mut out = WattProxyStats::default();
+                // Accepted before stop is allowed to begin.
+                assert!(unsafe { watt_proxy_port(handle) } > 0);
+                assert_eq!(unsafe { watt_proxy_stats(handle, &mut out) }, 0);
+                ready.wait();
+                go.wait();
+                let mut served = 0usize;
+                let mut refused = 0usize;
+                for round in 0..400 {
+                    let port = unsafe { watt_proxy_port(handle) };
+                    if port > 0 {
+                        served += 1;
+                    } else {
+                        assert_eq!(port, 0);
+                        refused += 1;
+                    }
+                    let stats_rc = unsafe { watt_proxy_stats(handle, &mut out) };
+                    if stats_rc == 0 {
+                        served += 1;
+                    } else {
+                        assert_eq!(stats_rc, -1);
+                        refused += 1;
+                    }
+                    let replace_rc = unsafe {
+                        watt_proxy_replace_rules(handle, OTHER_DOC.as_ptr(), OTHER_DOC.len())
+                    };
+                    if replace_rc == 0 {
+                        served += 1;
+                    } else {
+                        assert_eq!(replace_rc, -1);
+                        refused += 1;
+                    }
+                    if round % 16 == 0 {
+                        thread::yield_now();
+                    }
+                }
+                (served, refused)
+            }));
+        }
+
+        ready.wait();
+        go.wait();
+        // Let the readers enter their loops before the stop claims the handle.
+        thread::yield_now();
+        unsafe { watt_proxy_stop(token as *mut WattProxy) };
+
+        let (mut served, mut refused) = (0usize, 0usize);
+        for thread in threads {
+            let (s, r) = thread.join().expect("no reader may panic");
+            served += s;
+            refused += r;
+        }
+        assert!(served > 0, "readers accepted before stop must have been served");
+        assert!(refused > 0, "readers arriving after stop must have been refused");
+
+        let mut out = WattProxyStats::default();
+        assert_eq!(unsafe { watt_proxy_port(token as *mut WattProxy) }, 0);
+        assert_eq!(unsafe { watt_proxy_stats(token as *mut WattProxy, &mut out) }, -1);
+        assert_eq!(
+            unsafe {
+                watt_proxy_replace_rules(
+                    token as *mut WattProxy,
+                    DOC.as_ptr(),
+                    DOC.len(),
+                )
+            },
+            -1
+        );
+    }
+
+    fn start_mitm_for_test() -> (*mut WattMitm, std::path::PathBuf) {
+        let directory = std::env::temp_dir().join(format!(
+            "watt-ffi-mitm-{}-{}",
+            std::process::id(),
+            next_handle_token()
+        ));
+        std::fs::create_dir_all(&directory).expect("a temporary CA directory");
+        let ca_dir = CString::new(directory.to_string_lossy().into_owned()).unwrap();
+        let handle = unsafe { watt_mitm_start(0, DOC.as_ptr(), DOC.len(), ca_dir.as_ptr()) };
+        assert!(!handle.is_null(), "{:?}", last_error());
+        (handle, directory)
+    }
+
+    fn free_ca_pem(pointer: *mut c_char) {
+        if !pointer.is_null() {
+            let len = unsafe { CStr::from_ptr(pointer) }.to_bytes().len() + 1;
+            unsafe { watt_free_buffer(pointer as *mut u8, len) };
+        }
+    }
+
+    #[test]
+    fn mitm_stop_waits_for_an_accepted_accessor_before_dropping_the_proxy() {
+        let (handle, directory) = start_mitm_for_test();
+        let lease = lease_mitm(handle).expect("a fresh mitm handle is live");
+        let token = handle as usize;
+        let (done_tx, done_rx) = std::sync::mpsc::channel();
+        let stopper = thread::spawn(move || {
+            unsafe { watt_mitm_stop(token as *mut WattMitm) };
+            let _ = done_tx.send(());
+        });
+
+        assert!(
+            done_rx.recv_timeout(Duration::from_millis(150)).is_err(),
+            "mitm stop must wait for an accepted accessor"
+        );
+        // New readers are refused while the drain is in progress.
+        assert_eq!(unsafe { watt_mitm_port(handle) }, 0);
+        let mut stats = WattMitmStats::default();
+        assert_eq!(unsafe { watt_mitm_stats(handle, &mut stats) }, -1);
+        assert!(unsafe { watt_mitm_ca_pem(handle) }.is_null());
+
+        // The already-accepted reader can still use its lease safely: its
+        // entry (proxy, CA authority, port) is alive until this lease drops.
+        assert!(lease.entry.port > 0);
+        assert!(!lease.entry.ca.certificate_pem().is_empty());
+        drop(lease);
+
+        done_rx
+            .recv_timeout(Duration::from_secs(5))
+            .expect("mitm stop completes once the accepted accessor has left");
+        stopper.join().unwrap();
+
+        assert_eq!(unsafe { watt_mitm_port(handle) }, 0);
+        assert_eq!(unsafe { watt_mitm_stats(handle, &mut stats) }, -1);
+        assert!(unsafe { watt_mitm_ca_pem(handle) }.is_null());
+        assert_eq!(
+            unsafe { watt_mitm_replace_rules(handle, DOC.as_ptr(), DOC.len()) },
+            -1
+        );
+        // Double stop is a no-op.
+        unsafe { watt_mitm_stop(handle) };
+        let _ = std::fs::remove_dir_all(directory);
+    }
+
+    #[test]
+    fn mitm_accessors_racing_stop_are_served_or_refused_but_never_use_freed_memory() {
+        let (handle, directory) = start_mitm_for_test();
+        let token = handle as usize;
+        let readers = 6usize;
+        let ready = Arc::new(std::sync::Barrier::new(readers + 1));
+        let go = Arc::new(std::sync::Barrier::new(readers + 1));
+
+        let mut threads = Vec::new();
+        for _ in 0..readers {
+            let ready = Arc::clone(&ready);
+            let go = Arc::clone(&go);
+            threads.push(thread::spawn(move || {
+                let handle = token as *mut WattMitm;
+                let mut out = WattMitmStats::default();
+                // Every accessor is accepted at least once before stop begins.
+                assert!(unsafe { watt_mitm_port(handle) } > 0);
+                assert_eq!(unsafe { watt_mitm_stats(handle, &mut out) }, 0);
+                let pem = unsafe { watt_mitm_ca_pem(handle) };
+                assert!(!pem.is_null());
+                free_ca_pem(pem);
+                ready.wait();
+                go.wait();
+                let mut served = 0usize;
+                let mut refused = 0usize;
+                for round in 0..150 {
+                    let port = unsafe { watt_mitm_port(handle) };
+                    if port > 0 {
+                        served += 1;
+                    } else {
+                        assert_eq!(port, 0);
+                        refused += 1;
+                    }
+                    let stats_rc = unsafe { watt_mitm_stats(handle, &mut out) };
+                    if stats_rc == 0 {
+                        served += 1;
+                    } else {
+                        assert_eq!(stats_rc, -1);
+                        refused += 1;
+                    }
+                    let pem = unsafe { watt_mitm_ca_pem(handle) };
+                    if pem.is_null() {
+                        refused += 1;
+                    } else {
+                        served += 1;
+                        // The returned buffer is owned by this thread even if
+                        // the handle is stopped while we hold it.
+                        let len = unsafe { CStr::from_ptr(pem) }.to_bytes().len() + 1;
+                        assert!(len > 32, "a PEM buffer must contain a certificate");
+                        unsafe { watt_free_buffer(pem as *mut u8, len) };
+                    }
+                    let replace_rc = unsafe {
+                        watt_mitm_replace_rules(handle, OTHER_DOC.as_ptr(), OTHER_DOC.len())
+                    };
+                    if replace_rc == 0 {
+                        served += 1;
+                    } else {
+                        assert_eq!(replace_rc, -1);
+                        refused += 1;
+                    }
+                    if round % 8 == 0 {
+                        thread::yield_now();
+                    }
+                }
+                (served, refused)
+            }));
+        }
+
+        ready.wait();
+        go.wait();
+        thread::yield_now();
+        unsafe { watt_mitm_stop(token as *mut WattMitm) };
+
+        let (mut served, mut refused) = (0usize, 0usize);
+        for thread in threads {
+            let (s, r) = thread.join().expect("no reader may panic");
+            served += s;
+            refused += r;
+        }
+        assert!(served > 0, "readers accepted before stop must have been served");
+        assert!(refused > 0, "readers arriving after stop must have been refused");
+
+        let mut out = WattMitmStats::default();
+        assert_eq!(unsafe { watt_mitm_port(token as *mut WattMitm) }, 0);
+        assert_eq!(unsafe { watt_mitm_stats(token as *mut WattMitm, &mut out) }, -1);
+        assert!(unsafe { watt_mitm_ca_pem(token as *mut WattMitm) }.is_null());
+        let _ = std::fs::remove_dir_all(directory);
     }
 }

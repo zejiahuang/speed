@@ -500,15 +500,20 @@ fn handle(mut client: TcpStream, router: &Mutex<Router>, stats: &Stats) -> io::R
     // CONNECT names an authority and asks for a tunnel; a request carrying an
     // absolute URI is addressed to us *as a proxy*, and is forwarded with the
     // URI rewritten into the origin-form the server expects.
-    let (host, port, opening, tunnelled) = if method.eq_ignore_ascii_case("CONNECT") {
+    // `requested_port` is the port the *client* asked for, when it named one.
+    // A rule's `port` is only a default for requests that carry none.
+    let (host, requested_port, opening, tunnelled) = if method.eq_ignore_ascii_case("CONNECT") {
         let Some((host, port)) = parse_authority(target) else {
             return response(&mut client, "400 Bad Request\r\n\r\n");
         };
-        (host, port, head.leftover, true)
+        (host, Some(port), head.leftover, true)
     } else if let Some(after_scheme) = target.strip_prefix("http://") {
-        let Some((host, port, path)) = parse_absolute(after_scheme) else {
+        let Some((host, uri_port, path)) = parse_absolute_explicit(after_scheme) else {
             return response(&mut client, "400 Bad Request\r\n\r\n");
         };
+        // An explicit URI port wins; otherwise a matching `Host` header may
+        // name the port; only when both are silent does the rule/default apply.
+        let requested_port = uri_port.or_else(|| host_header_port(&head.raw, &host));
         let mut opening = rewrite_head(&head.raw, method, &path, version);
         // Anything the client sent past the head is the start of the body, and
         // it belongs to the upstream. Reading the head line-by-line into a
@@ -517,7 +522,7 @@ fn handle(mut client: TcpStream, router: &Mutex<Router>, stats: &Stats) -> io::R
         // sending anything, and fatal for a `POST`, whose body arrives with the
         // head.
         opening.extend_from_slice(&head.leftover);
-        (host, port, opening, false)
+        (host, requested_port, opening, false)
     } else if target.starts_with("https://") {
         // An absolute `https://` URI can only be served by terminating TLS: the
         // client sent its request line in the clear and expects a plaintext
@@ -576,11 +581,15 @@ fn handle(mut client: TcpStream, router: &Mutex<Router>, stats: &Stats) -> io::R
     // comes last because if the rule knew a better way to reach this domain, that
     // way has just been disproved — but the domain is still one we promised to
     // serve, so giving up entirely is the one thing we must not do.
-    let rule_port = plan.port.unwrap_or(port);
+    // Explicit client port wins over a rule's `port`; the rule port is only the
+    // default when the request named none, and plain HTTP falls back to 80.
+    let port = requested_port
+        .or(plan.port)
+        .unwrap_or(DEFAULT_HTTP_PORT);
 
     let mut literal: Vec<SocketAddr> = Vec::new();
     for ip in plan.addresses.iter().copied() {
-        push_unique(&mut literal, SocketAddr::new(ip, rule_port));
+        push_unique(&mut literal, SocketAddr::new(ip, port));
     }
 
     // A rule address that just failed is worth less than a fresh fallback, so
@@ -621,78 +630,38 @@ fn handle(mut client: TcpStream, router: &Mutex<Router>, stats: &Stats) -> io::R
     // up front would charge every successful request for work only the failing
     // ones need — and the common case is that the first stage works, so that
     // would be a lookup per request for nothing.
-    let mut tried: Vec<SocketAddr> = Vec::new();
+    // Each stage is prepared only when it is reached, both here and later by
+    // the relay when a connected candidate turns out to be silent. That is what
+    // makes the documented "system resolver last" promise true for silent
+    // upstreams too, not only for refused ones.
+    let mut stages = Stages::new(&host, port, literal, order);
     let mut upstream = None;
     // The stage that actually carried the request. A separate variable from the
     // one naming the stage *being* tried, because a single one cannot do both:
     // it is only known to be correct after the dial succeeds, so every line
-    // printed before that would carry the previous stage's name. Measured
-    // 2026-10-06 on `www.baidu.com` (unlisted, so `order` is `[System]` alone):
-    // the dial line read `from rule-addresses` while the very next line read
-    // `served via system-resolution`.
+    // printed before that would carry the previous stage's name.
     let mut served_by: Option<&'static str> = None;
     let mut stage_candidates: Vec<SocketAddr> = Vec::new();
-    for stage in order {
-        if upstream.is_some() {
-            break;
-        }
-        let targets: Vec<SocketAddr> = match stage {
-            Stage::Literal => literal.clone(),
-            Stage::System => fallback_targets(&host, port, plan.port).unwrap_or_else(|err| {
-                log::warn!("proxy: resolver declined to look up {host}: {err}");
-                Vec::new()
-            }),
-        };
-        let fresh: Vec<SocketAddr> = targets
-            .into_iter()
-            .filter(|target| !tried.contains(target))
-            .collect();
-        tried.extend(fresh.iter().copied());
-        if fresh.is_empty() {
-            continue;
-        }
-        // Kept for the relay: an address that accepts the connection and then
-        // says nothing is the normal shape of SNI blocking, and the only way to
-        // recover from it is to try the next one before the client gives up.
-        // Rule addresses are the only stage that needs this. The dial-name and
-        // system-resolver stages produce addresses the network itself vouched
-        // for; a rule's addresses are a third party's belief about the domain,
-        // and the belief is sometimes out of date — or, measured here, the
-        // fastest of them is sometimes serving someone else's certificate.
-        let mut verified = 0usize;
-        // Only the rule's own addresses carry an author's ordering, so only they
-        // get a certificate probe and the head start that protects that ordering.
-        // A system-resolver answer has no author and is made of addresses the
-        // network already vouched for; there the head start is pure latency.
-        let mut head_start = Duration::ZERO;
-        let fresh: Vec<SocketAddr> = if matches!(stage, Stage::Literal) {
-            let (ordered, count) = prefer_covered(fresh, &host);
-            verified = count;
-            head_start = VERIFIED_HEAD_START;
-            ordered
-        } else {
-            fresh
-        };
-        if fresh.is_empty() {
-            continue;
-        }
-
-        stage_candidates = fresh.clone();
+    while let Some(plan) = stages.next(router, now) {
+        stage_candidates = plan.candidates.clone();
         // The dial is the decisive step and until now it reported nothing: a
         // request that timed out looked the same whether every candidate was
         // refused, every one connected and stayed silent, or the winning address
         // served the wrong certificate.
         log::info!(
-            "proxy: {host} dialling {} candidate(s) from {} ({verified} verified): {:?}",
-            fresh.len().min(MAX_CANDIDATES),
-            stage.label(),
-            fresh
+            "proxy: {host} dialling {} candidate(s) from {} ({} verified): {:?}",
+            plan.candidates.len().min(MAX_CANDIDATES),
+            plan.stage.label(),
+            plan.verified,
+            plan.candidates
                 .iter()
                 .take(4)
                 .map(|target| target.ip())
                 .collect::<Vec<_>>()
         );
-        if let Some(stream) = connect_first(&fresh, router, now, verified, head_start) {
+        if let Some(stream) =
+            connect_first(&plan.candidates, router, now, plan.verified, plan.head_start)
+        {
             log::info!(
                 "proxy: {host} connected upstream via {}",
                 stream
@@ -701,10 +670,10 @@ fn handle(mut client: TcpStream, router: &Mutex<Router>, stats: &Stats) -> io::R
                     .unwrap_or_else(|_| "?".to_string())
             );
             upstream = Some(stream);
-            served_by = Some(stage.label());
-        } else {
-            log::warn!("proxy: {host} no candidate in {} connected", stage.label());
+            served_by = Some(plan.stage.label());
+            break;
         }
+        log::warn!("proxy: {host} no candidate in {} connected", plan.stage.label());
     }
 
     let upstream = match upstream {
@@ -750,12 +719,12 @@ fn handle(mut client: TcpStream, router: &Mutex<Router>, stats: &Stats) -> io::R
 
     // Timeouts are the relay's business: it needs a deadline on the upstream
     // until the first byte arrives, and none afterwards.
-    let copied = relay(
+    let relayed = relay(
         Session {
             host: &host,
             client: &mut client,
             upstream,
-            candidates: &stage_candidates,
+            candidates: stage_candidates,
             router,
             now,
             opening,
@@ -767,8 +736,17 @@ fn handle(mut client: TcpStream, router: &Mutex<Router>, stats: &Stats) -> io::R
             // and ending the session there would cut the response off.
             client_ends_session: !tunnelled,
         },
+        &mut stages,
         stats,
     );
+    let copied = relayed.result;
+    if !tunnelled && !relayed.replied {
+        // Ordinary HTTP: nothing from an upstream has reached the client, so a
+        // silent candidate chain is still a clean 502 rather than a truncated
+        // success. A CONNECT already sent its 200 and can only close.
+        stats.dial_failures.fetch_add(1, Ordering::Relaxed);
+        let _ = response(&mut client, "502 Bad Gateway\r\n\r\n");
+    }
 
     // The connection is over, so now there is something worth saying about it.
     // A session that opened and moved no bytes downstream is the one failure the
@@ -907,6 +885,12 @@ const PROBE_TIMEOUT: Duration = Duration::from_secs(2);
 /// race and its failure reporting still apply.
 fn prefer_covered(targets: Vec<SocketAddr>, host: &str) -> (Vec<SocketAddr>, usize) {
     if targets.len() <= 1 || host.is_empty() {
+        return (targets, 0);
+    }
+    // A certificate probe only means something on a port expected to speak
+    // TLS. Plain HTTP on port 80 must not be ranked or rejected by a failed
+    // handshake: its failure would say nothing about the address.
+    if !watt_net::probe::tls_expected(targets[0].port()) {
         return (targets, 0);
     }
 
@@ -1133,18 +1117,12 @@ fn push_unique(targets: &mut Vec<SocketAddr>, target: SocketAddr) {
     }
 }
 
-/// Addresses to try when the rule's own list did not connect.
+/// Addresses to try when the rule's own list did not connect or went silent.
 ///
-/// The port comes from the rule when it named one: a rule that says "this domain
-/// lives on port 8443" is describing the service, and the client's own port is
-/// only what it happened to ask for. Splitting the two keeps the rule meaningful
-/// without letting it override the caller.
-fn fallback_targets(
-    host: &str,
-    client_port: u16,
-    rule_port: Option<u16>,
-) -> io::Result<Vec<SocketAddr>> {
-    let port = rule_port.unwrap_or(client_port);
+/// `port` is already the effective destination port: the explicit port the
+/// client asked for, or the rule's `port` only when the client named none.
+/// A rule's port is a default, never an override of the client's authority.
+fn fallback_targets(host: &str, port: u16) -> io::Result<Vec<SocketAddr>> {
     let mut targets = Vec::new();
     for target in (host, port).to_socket_addrs()? {
         if !targets.contains(&target) {
@@ -1209,6 +1187,15 @@ fn parse_authority(raw: &str) -> Option<(String, u16)> {
 /// query has no path (`http://host?q`) still needs one, and `/` is what the
 /// origin server would have assumed.
 fn parse_absolute(rest: &str) -> Option<(String, u16, String)> {
+    let (host, port, path) = parse_absolute_explicit(rest)?;
+    Some((host, port.unwrap_or(DEFAULT_HTTP_PORT), path))
+}
+
+/// Like [`parse_absolute`], but keeps whether the authority named a port.
+///
+/// The distinction matters: an explicit port is the client's choice and wins
+/// over a rule's `port`; an absent one leaves the rule port as the default.
+fn parse_absolute_explicit(rest: &str) -> Option<(String, Option<u16>, String)> {
     let (authority, tail) = match rest.find(|c| c == '/' || c == '?' || c == '#') {
         Some(index) => rest.split_at(index),
         None => (rest, ""),
@@ -1221,7 +1208,31 @@ fn parse_absolute(rest: &str) -> Option<(String, u16, String)> {
         format!("/{tail}")
     };
     let (host, port) = parse_host_port(authority)?;
-    Some((host, port.unwrap_or(DEFAULT_HTTP_PORT), path))
+    Some((host, port, path))
+}
+
+/// The explicit `Host` header port, when the header names the same host.
+///
+/// A client may write `GET http://example.com/ HTTP/1.1` with
+/// `Host: example.com:8443`. The absolute URI has no port, so the Host header is
+/// the only place the client's chosen port appears. A Host header for a
+/// different name is not this request's authority and its port is ignored.
+fn host_header_port(raw: &[u8], host: &str) -> Option<u16> {
+    for line in raw.split(|byte| *byte == b'\n').skip(1) {
+        let line = line.strip_suffix(b"\r").unwrap_or(line);
+        let Some(colon) = line.iter().position(|byte| *byte == b':') else {
+            continue;
+        };
+        if !line[..colon].eq_ignore_ascii_case(b"host") {
+            continue;
+        }
+        let value = std::str::from_utf8(&line[colon + 1..]).ok()?.trim();
+        let (name, port) = parse_host_port(value)?;
+        if name == host {
+            return port;
+        }
+    }
+    None
 }
 
 /// Rewrite a forwarded request head into the origin-form the server expects.
@@ -1317,6 +1328,84 @@ struct SessionBytes {
     downstream: u64,
 }
 
+/// One stage's worth of candidates, prepared only when the stage is reached.
+struct StagePlan {
+    stage: Stage,
+    candidates: Vec<SocketAddr>,
+    verified: usize,
+    head_start: Duration,
+}
+
+/// The ordered stages of one request, prepared lazily and shared with the relay.
+///
+/// The relay owns this after the initial dial so that a candidate which accepts
+/// the TCP connection and then stays silent can continue through the remaining
+/// stages — including the system resolver — instead of failing the request.
+struct Stages<'a> {
+    host: &'a str,
+    port: u16,
+    literal: Vec<SocketAddr>,
+    order: Vec<Stage>,
+    tried: Vec<SocketAddr>,
+    position: usize,
+}
+
+impl<'a> Stages<'a> {
+    fn new(host: &'a str, port: u16, literal: Vec<SocketAddr>, order: Vec<Stage>) -> Self {
+        Self {
+            host,
+            port,
+            literal,
+            order,
+            tried: Vec::new(),
+            position: 0,
+        }
+    }
+
+    /// The next non-empty stage, with every address already tried removed.
+    fn next(&mut self, router: &Mutex<Router>, now: Instant) -> Option<StagePlan> {
+        while self.position < self.order.len() {
+            let stage = self.order[self.position];
+            self.position += 1;
+            let targets: Vec<SocketAddr> = match stage {
+                Stage::Literal => self.literal.clone(),
+                Stage::System => fallback_targets(self.host, self.port).unwrap_or_else(|err| {
+                    log::warn!("proxy: resolver declined to look up {}: {err}", self.host);
+                    Vec::new()
+                }),
+            };
+            let fresh: Vec<SocketAddr> = targets
+                .into_iter()
+                .filter(|target| !self.tried.contains(target))
+                .collect();
+            self.tried.extend(fresh.iter().copied());
+            if fresh.is_empty() {
+                continue;
+            }
+            // Only the rule's own addresses carry an author's ordering, so only
+            // they get a certificate probe and the head start that protects it.
+            // A system-resolver answer is already vouched for by the network.
+            let (candidates, verified, head_start) = if matches!(stage, Stage::Literal) {
+                let (ordered, count) = prefer_covered(fresh, self.host);
+                (ordered, count, VERIFIED_HEAD_START)
+            } else {
+                (fresh, 0, Duration::ZERO)
+            };
+            if candidates.is_empty() {
+                continue;
+            }
+            let _ = (router, now);
+            return Some(StagePlan {
+                stage,
+                candidates,
+                verified,
+                head_start,
+            });
+        }
+        None
+    }
+}
+
 /// One relayed session: the client, the upstream already chosen for it, and
 /// everything the relay needs in order to change its mind about that upstream.
 ///
@@ -1327,7 +1416,7 @@ struct Session<'a> {
     host: &'a str,
     client: &'a mut TcpStream,
     upstream: TcpStream,
-    candidates: &'a [SocketAddr],
+    candidates: Vec<SocketAddr>,
     router: &'a Mutex<Router>,
     now: Instant,
     /// Bytes the client has already sent that belong to this session: the
@@ -1361,7 +1450,29 @@ struct Session<'a> {
 ///
 /// A silent attempt is reported as [`Outcome::Silent`], so the address sinks in
 /// the ranking and the next request does not repeat the discovery.
-fn relay(session: Session<'_>, stats: &Stats) -> io::Result<SessionBytes> {
+/// What the relay did with the session.
+///
+/// `replied` is true once any upstream byte has been received and is about to
+/// be written to the client. After that the session belongs to that upstream:
+/// retrying elsewhere would splice two protocols together. Before it, the
+/// caller may still answer an ordinary HTTP request with a clean `502`.
+struct RelayOutcome {
+    result: io::Result<SessionBytes>,
+    replied: bool,
+}
+
+fn silent_timeout() -> io::Error {
+    io::Error::new(
+        io::ErrorKind::TimedOut,
+        "every candidate connected without replying",
+    )
+}
+
+fn relay(
+    session: Session<'_>,
+    stages: &mut Stages<'_>,
+    stats: &Stats,
+) -> RelayOutcome {
     let Session {
         host,
         client,
@@ -1374,20 +1485,16 @@ fn relay(session: Session<'_>, stats: &Stats) -> io::Result<SessionBytes> {
     } = session;
     let opening_len = opening.len();
 
-    // Every candidate except the one already in hand, in preference order, and
-    // capped like the initial attempt: a domain can carry hundreds of addresses,
-    // and walking them one at a time would turn a failover into a hang. The cap
-    // is not a loss — addresses that go silent are reported, so they sink in the
-    // ranking and the next request starts past them.
+    // Candidates from the stage already in hand, except the address that just
+    // went silent. The cap mirrors the initial dial: a domain can carry hundreds
+    // of addresses, and walking them one at a time would turn a failover into a
+    // hang. Addresses that go silent are reported, so they sink in the ranking.
     let in_hand = upstream.peer_addr().ok();
-    let alternatives: Vec<SocketAddr> = candidates
-        .iter()
-        .copied()
+    let mut remaining: Vec<SocketAddr> = candidates
+        .into_iter()
         .filter(|candidate| Some(*candidate) != in_hand)
-        .take(MAX_CANDIDATES)
         .collect();
 
-    let mut remaining = alternatives.as_slice();
     let mut rounds = 0usize;
     loop {
         let replied = match upstream.write_all(&opening) {
@@ -1410,15 +1517,25 @@ fn relay(session: Session<'_>, stats: &Stats) -> io::Result<SessionBytes> {
         };
 
         if let Some(reply) = replied {
-            // Alive. Hand over to the ordinary relay for the rest of the session.
-            upstream.set_read_timeout(None)?;
-            client.set_read_timeout(None)?;
-            client.write_all(&reply)?;
-            stats.record_bytes(Direction::ToClient, reply.len() as u64);
-            let mut bytes = copy_bidirectional(client, &mut upstream, client_ends_session, stats)?;
-            bytes.upstream += opening_len as u64;
-            bytes.downstream += reply.len() as u64;
-            return Ok(bytes);
+            // Alive. Hand over to the ordinary relay for the rest of the
+            // session. From here on the choice is final: an error in this tail
+            // is reported with `replied: true` so the caller never appends a
+            // second HTTP response to one the client is already reading.
+            let result = (|| -> io::Result<SessionBytes> {
+                upstream.set_read_timeout(None)?;
+                client.set_read_timeout(None)?;
+                client.write_all(&reply)?;
+                stats.record_bytes(Direction::ToClient, reply.len() as u64);
+                let mut bytes =
+                    copy_bidirectional(client, &mut upstream, client_ends_session, stats)?;
+                bytes.upstream += opening_len as u64;
+                bytes.downstream += reply.len() as u64;
+                Ok(bytes)
+            })();
+            return RelayOutcome {
+                result,
+                replied: true,
+            };
         }
 
         // It connected and then said nothing. That is a reachable address that
@@ -1436,25 +1553,55 @@ fn relay(session: Session<'_>, stats: &Stats) -> io::Result<SessionBytes> {
         // timeout, and a domain with forty-three addresses measured eighteen
         // seconds that way.
         rounds += 1;
-        if remaining.is_empty() || rounds > MAX_FAILOVERS {
-            return Err(io::Error::new(
-                io::ErrorKind::TimedOut,
-                "every candidate connected without replying",
-            ));
+        if rounds > MAX_FAILOVERS {
+            return RelayOutcome {
+                result: Err(silent_timeout()),
+                replied: false,
+            };
         }
-        // Zero verified and no head start: the confirmed addresses were already
-        // given their exclusive turn by the initial dial, and the ones reached
-        // here are the remainder. Re-applying either would only slow the
-        // failover.
-        let Some(next) = connect_first(remaining, router, now, 0, Duration::ZERO) else {
-            return Err(io::Error::new(
-                io::ErrorKind::TimedOut,
-                "every candidate connected without replying",
-            ));
+
+        // Prefer a remaining stage (in practice: the system resolver) over more
+        // candidates from the stage that just went silent. A rule's addresses
+        // are the one stage whose author is a third party, so the documented
+        // fallback must not be starved by a long list of silent ones behind the
+        // first winner. Once every stage has been reached, drain the remainder
+        // of the current stage in capped batches.
+        let mut next_upstream = None;
+        loop {
+            let batch = if let Some(plan) = stages.next(router, now) {
+                log::info!(
+                    "proxy: {host} dialling {} candidate(s) from {} ({} verified) after a silent upstream",
+                    plan.candidates.len().min(MAX_CANDIDATES),
+                    plan.stage.label(),
+                    plan.verified
+                );
+                let mut candidates = plan.candidates;
+                let take = candidates.len().min(MAX_CANDIDATES);
+                remaining = candidates.split_off(take);
+                Some((candidates, plan.verified, plan.head_start))
+            } else if !remaining.is_empty() {
+                let take = remaining.len().min(MAX_CANDIDATES);
+                let batch: Vec<SocketAddr> = remaining.drain(..take).collect();
+                // Zero verified and no head start: confirmed addresses already
+                // had their exclusive turn during the initial dial.
+                Some((batch, 0usize, Duration::ZERO))
+            } else {
+                None
+            };
+            let Some((batch, verified, head_start)) = batch else {
+                break;
+            };
+            if let Some(stream) = connect_first(&batch, router, now, verified, head_start) {
+                next_upstream = Some(stream);
+                break;
+            }
+        }
+        let Some(next) = next_upstream else {
+            return RelayOutcome {
+                result: Err(silent_timeout()),
+                replied: false,
+            };
         };
-        // Skip past whatever the stagger already tried, so the next round does
-        // not repeat this one.
-        remaining = &remaining[remaining.len().min(MAX_CANDIDATES)..];
         upstream = next;
     }
 }
@@ -1560,31 +1707,63 @@ mod tests {
     }
 
     #[test]
-    fn a_rule_port_overrides_the_requested_one() {
-        // A rule naming port 8443 describes where the service lives, so the
-        // fallback has to aim there rather than at whatever the client asked for.
-        // `127.0.0.1`, not `localhost`: the name resolves to `::1` as well on
-        // hosts whose `/etc/hosts` maps both families, and this test is about
-        // which *port* wins, not about the resolver's candidate list.
+    fn an_explicit_client_port_wins_over_a_rule_port() {
+        // The client named its destination. A rule's `port` is only a default
+        // for requests that carry none; it must never redirect an explicit
+        // `host:port` to somewhere else.
         assert_eq!(
-            fallback_targets("127.0.0.1", 1234, Some(8443)).unwrap(),
-            vec![SocketAddr::from(([127, 0, 0, 1], 8443))]
+            fallback_targets("127.0.0.1", 1234).unwrap(),
+            vec![SocketAddr::from(([127, 0, 0, 1], 1234))]
         );
     }
 
     #[test]
-    fn without_a_rule_port_the_client_port_is_used() {
+    fn without_an_explicit_port_the_effective_port_is_used() {
         assert_eq!(
-            fallback_targets("127.0.0.1", 443, None).unwrap(),
+            fallback_targets("127.0.0.1", 443).unwrap(),
             vec![SocketAddr::from(([127, 0, 0, 1], 443))]
         );
+    }
+
+    #[test]
+    fn a_host_header_port_is_the_clients_explicit_port() {
+        let raw = b"GET http://example.com/ HTTP/1.1\r\nHost: example.com:8443\r\n\r\n";
+        assert_eq!(host_header_port(raw, "example.com"), Some(8443));
+        // A Host naming another authority says nothing about this request.
+        assert_eq!(host_header_port(raw, "other.example"), None);
+        // A URI port is explicit already; the helper still reads a matching one.
+        let raw = b"GET http://example.com:9443/ HTTP/1.1\r\nHost: example.com:8443\r\n\r\n";
+        let (host, uri_port, _) = parse_absolute_explicit("example.com:9443/").unwrap();
+        assert_eq!((host.as_str(), uri_port), ("example.com", Some(9443)));
+        assert_eq!(host_header_port(raw, "example.com"), Some(8443));
+    }
+
+    #[test]
+    fn an_absent_port_is_reported_as_absent() {
+        let (host, port, path) = parse_absolute_explicit("example.com/x").unwrap();
+        assert_eq!((host.as_str(), port, path.as_str()), ("example.com", None, "/x"));
+        let (_, port, _) = parse_absolute_explicit("example.com:8080/x").unwrap();
+        assert_eq!(port, Some(8080));
+    }
+
+    #[test]
+    fn plain_http_port_is_not_probed_as_tls() {
+        let targets = vec![
+            SocketAddr::from(([127, 0, 0, 1], 80)),
+            SocketAddr::from(([127, 0, 0, 1], 81)),
+        ];
+        let started = Instant::now();
+        let (ordered, verified) = prefer_covered(targets.clone(), "example.com");
+        assert_eq!(ordered, targets, "port 80 candidates keep their order");
+        assert_eq!(verified, 0, "no TLS verdict is manufactured for plain HTTP");
+        assert!(started.elapsed() < Duration::from_secs(1), "no handshake was attempted");
     }
 
     #[test]
     fn an_unresolvable_host_yields_no_fallback() {
         // The caller turns this into a 502 rather than a panic; a bogus name
         // must not take the worker thread down with it.
-        assert!(fallback_targets("watt.invalid", 443, None).is_err());
+        assert!(fallback_targets("watt.invalid", 443).is_err());
     }
 
     #[test]
@@ -1919,5 +2098,108 @@ mod tests {
         // A head that is not text at all yields an empty line rather than an
         // error, so the caller can answer 400 instead of dropping the client.
         assert_eq!(first_line(b"\xff\xfe\r\n\r\n"), "");
+    }
+
+    fn local_rule(domain: &str, ip: &str) -> watt_rules::RuleSet {
+        let doc = format!(
+            r#"{{"version":"test","groups":[{{"group":"g","entries":[
+                {{"id":"1","name":"local","domains":["{domain}"],
+                 "ips":["{ip}"],"port":"443","isPlaceholder":false}}
+            ]}}]}}"#
+        );
+        watt_rules::RuleSet::from_str(&doc, watt_rules::RuleSource::Provided).unwrap()
+    }
+
+    /// A proxy with the given rules and stats, plus the stop flag and thread.
+    fn start_with(
+        rules: watt_rules::RuleSet,
+    ) -> (
+        SocketAddr,
+        Arc<AtomicBool>,
+        Arc<Stats>,
+        thread::JoinHandle<io::Result<()>>,
+    ) {
+        let (listener, address) = loopback();
+        let router = Arc::new(Mutex::new(Router::new(rules)));
+        let stop = Arc::new(AtomicBool::new(false));
+        let stats = Arc::new(Stats::default());
+        let serving = {
+            let stop = Arc::clone(&stop);
+            let stats = Arc::clone(&stats);
+            thread::spawn(move || serve_until(listener, router, stop, stats))
+        };
+        (address, stop, stats, serving)
+    }
+
+    #[test]
+    fn a_silent_rule_candidate_falls_back_to_the_system_resolver() {
+        // Origin on 127.0.0.1:P; the rule names 127.0.0.2 (which accepts and
+        // never replies) for "localhost". The rule also says port 443, while the
+        // client explicitly asks for P: the explicit port must win for both the
+        // literal rule candidate and the system-resolver fallback.
+        let (origin_listener, origin_addr) = loopback();
+        let port = origin_addr.port();
+        let silent = TcpListener::bind(("127.0.0.2", port)).expect("bind silent rule address");
+        let silent_accept = thread::spawn(move || silent.accept().map(|(stream, _)| stream));
+        let origin = thread::spawn(move || {
+            let (mut stream, _) = origin_listener.accept().expect("origin accepts");
+            let _ = read_head_from(&mut stream);
+            stream
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok")
+                .expect("origin replies");
+            let _ = stream.shutdown(Shutdown::Both);
+        });
+
+        let (proxy_addr, stop, stats, serving) = start_with(local_rule("localhost", "127.0.0.2"));
+        let mut client = TcpStream::connect(proxy_addr).unwrap();
+        client.set_read_timeout(Some(Duration::from_secs(15))).unwrap();
+        let request = format!(
+            "GET http://localhost:{port}/hello HTTP/1.1\r\nHost: localhost:{port}\r\nConnection: close\r\n\r\n"
+        );
+        client.write_all(request.as_bytes()).unwrap();
+        let mut reply = Vec::new();
+        client.read_to_end(&mut reply).expect("complete HTTP reply");
+        let text = String::from_utf8_lossy(&reply);
+        assert!(text.starts_with("HTTP/1.1 200 OK\r\n"), "{text:?}");
+        assert!(text.ends_with("\r\n\r\nok"), "{text:?}");
+
+        let silent_stream = silent_accept.join().expect("silent accept thread").expect("rule address was dialled");
+        drop(silent_stream);
+        origin.join().expect("origin thread");
+        assert_eq!(stats.served.load(Ordering::Relaxed), 1);
+        assert_eq!(stats.dial_failures.load(Ordering::Relaxed), 0);
+        stop.store(true, Ordering::Relaxed);
+        let _ = serving.join();
+    }
+
+    #[test]
+    fn when_every_candidate_stays_silent_http_still_fails_cleanly() {
+        // The rule address accepts and stays silent; "watt.invalid" has no
+        // system-resolver answer. Nothing has been written to the client, so the
+        // failure must be a clean 502 rather than a truncated success.
+        let silent = TcpListener::bind(("127.0.0.2", 0)).expect("bind silent rule address");
+        let port = silent.local_addr().unwrap().port();
+        let silent_accept = thread::spawn(move || silent.accept().map(|(stream, _)| stream));
+        let (proxy_addr, stop, stats, serving) = start_with(local_rule("watt.invalid", "127.0.0.2"));
+
+        let mut client = TcpStream::connect(proxy_addr).unwrap();
+        client.set_read_timeout(Some(Duration::from_secs(15))).unwrap();
+        let request = format!(
+            "GET http://watt.invalid:{port}/ HTTP/1.1\r\nHost: watt.invalid:{port}\r\nConnection: close\r\n\r\n"
+        );
+        client.write_all(request.as_bytes()).unwrap();
+        let mut reply = Vec::new();
+        client.read_to_end(&mut reply).expect("complete error reply");
+        assert_eq!(
+            String::from_utf8_lossy(&reply),
+            "HTTP/1.1 502 Bad Gateway\r\n\r\n"
+        );
+        assert!(stats.dial_failures.load(Ordering::Relaxed) >= 1);
+        assert_eq!(stats.served.load(Ordering::Relaxed), 0);
+
+        let silent_stream = silent_accept.join().expect("silent accept thread").expect("rule address was dialled");
+        drop(silent_stream);
+        stop.store(true, Ordering::Relaxed);
+        let _ = serving.join();
     }
 }

@@ -597,8 +597,13 @@ pub extern "system" fn Java_dev_detour_core_Kernel_nativeProxyStats(
         set_error(&mut env, "the proxy is not running");
         return -1;
     }
-    let stats =
-        crate::collect_proxy_stats(unsafe { &(*(handle as *mut crate::WattProxy)).stats });
+    // Go through the same counted registry lease as the C accessors. A reload
+    // or stats poll racing `stop` is either accepted and waited for by `stop`,
+    // or refused here with an error; it never dereferences a freed handle.
+    let Some(stats) = crate::proxy_stats_snapshot(handle as *mut crate::WattProxy) else {
+        set_error(&mut env, "the proxy is not running");
+        return -1;
+    };
     let values = [
         stats.connections,
         stats.matched,
@@ -782,7 +787,10 @@ pub extern "system" fn Java_dev_detour_core_Kernel_nativeMitmStats(
         set_error(&mut env, "the mitm proxy is not running");
         return -1;
     }
-    let stats = crate::collect_mitm_stats(unsafe { &(*(handle as *mut crate::WattMitm)).proxy });
+    let Some(stats) = crate::mitm_stats_snapshot(handle as *mut crate::WattMitm) else {
+        set_error(&mut env, "the mitm proxy is not running");
+        return -1;
+    };
     let values = [
         stats.connections,
         stats.handshakes,
