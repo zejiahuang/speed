@@ -16,6 +16,7 @@ enum class SceneProfile(
     BALANCED("balanced", R.string.scene_balanced_title, R.string.scene_balanced_summary, PowerMode.SMART, false, true),
     PERFORMANCE("performance", R.string.scene_performance_title, R.string.scene_performance_summary, PowerMode.PERFORMANCE, false, true),
     BATTERY("battery", R.string.scene_battery_title, R.string.scene_battery_summary, PowerMode.SAVER, false, false),
+    MOBILE("mobile", R.string.scene_mobile_title, R.string.scene_mobile_summary, PowerMode.SAVER, false, true),
     OFFLINE("offline", R.string.scene_offline_title, R.string.scene_offline_summary, PowerMode.SMART, true, false);
 
     companion object {

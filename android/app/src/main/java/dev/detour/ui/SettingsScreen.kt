@@ -73,6 +73,8 @@ import dev.detour.core.PowerStore
 import dev.detour.core.RuleSource
 import dev.detour.core.RulesRepository
 import dev.detour.core.SceneProfile
+import dev.detour.core.SceneAutomationEngine
+import dev.detour.core.SceneAutomationStore
 import dev.detour.core.ScenePresets
 import dev.detour.core.SettingsBackup
 import dev.detour.core.SplitTunnelMode
@@ -93,6 +95,7 @@ import dev.detour.ui.components.DetourNavRow
 import dev.detour.ui.components.DetourPageHeader
 import dev.detour.ui.components.LocalBottomBarClearance
 import dev.detour.ui.components.DetourSearchField
+import dev.detour.ui.components.SceneAutomationDialog
 import dev.detour.ui.components.DetourSectionCard
 import dev.detour.ui.components.DetourSectionTitle
 import dev.detour.ui.components.DetourSegmentedRow
@@ -368,6 +371,8 @@ fun SettingsScreen(
     var splitPackages by remember { mutableStateOf(SplitTunnelStore.getPackages(context)) }
     var showSplitDialog by remember { mutableStateOf(false) }
     var showDiagnosisDialog by remember { mutableStateOf(false) }
+    var showSceneAutomation by remember { mutableStateOf(false) }
+    var automationCount by remember { mutableStateOf(SceneAutomationStore.read(context).enabled.size) }
     val status by KernelState.status.collectAsState()
     // `pending` is a question about the *running* engine, so it is only asked while
     // one is running — and only in VPN mode. Proxy mode takes no kernel settings at
@@ -817,10 +822,27 @@ fun SettingsScreen(
                     onSelect = { id ->
                         val scene = SceneProfile.fromId(id)
                         if (scene != null) {
-                            ScenePresets.apply(context, scene)
+                            SceneAutomationEngine.manualSceneChosen(context, scene)
                             powerMode = PowerStore.get(context)
                         }
                     },
+                )
+            },
+        )
+
+        val automationLabel = stringResource(R.string.settings_scene_automation)
+        val automationHint = if (automationCount == 0) {
+            stringResource(R.string.settings_scene_automation_hint)
+        } else {
+            stringResource(R.string.settings_scene_automation_active, automationCount)
+        }
+        add(
+            SettingsRow(SettingsPage.CONNECTION, listOf(automationLabel, automationHint)) {
+                DetourActionRow(
+                    label = automationLabel,
+                    hint = automationHint,
+                    actionLabel = stringResource(R.string.settings_scene_automation_action),
+                    onClick = { showSceneAutomation = true },
                 )
             },
         )
@@ -2048,6 +2070,14 @@ fun SettingsScreen(
 
     if (showDiagnosisDialog) {
         DiagnosisDialog(onDismiss = { showDiagnosisDialog = false })
+    }
+
+    if (showSceneAutomation) {
+        SceneAutomationDialog(onDismiss = {
+            showSceneAutomation = false
+            automationCount = SceneAutomationStore.read(context).enabled.size
+            powerMode = PowerStore.get(context)
+        })
     }
 
     if (showAddSource) {

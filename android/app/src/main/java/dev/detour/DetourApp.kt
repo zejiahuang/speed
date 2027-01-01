@@ -16,6 +16,7 @@ import dev.detour.core.Prefs
 import dev.detour.core.PowerRuntime
 import dev.detour.core.RootHelper
 import dev.detour.core.RulesRepository
+import dev.detour.core.SceneAutomationRuntime
 import dev.detour.core.UpdateState
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -214,6 +215,11 @@ class DetourApp : Application() {
         // synchronously here to decide whether to launch at all: it reads `Prefs`,
         // and `Prefs.of` performs a SharedPreferences read plus migration, so keeping
         // it on the IO context keeps even that read off the main thread.
+        // Observe charger, battery and underlying transport changes only after the
+        // rest of startup is ready. Rules are opt-in; with none enabled this is a
+        // cheap no-op apart from registering the listeners.
+        SceneAutomationRuntime.install(this)
+
         scope.launch {
             val prefs = Prefs.of(this@DetourApp)
             if (UpdateState.shouldAutoCheck(prefs) && PowerRuntime.backgroundMaintenanceAllowed(this@DetourApp)) {
