@@ -98,6 +98,7 @@ import dev.detour.ui.components.DetourSliderRow
 import dev.detour.ui.components.DetourStepperRow
 import dev.detour.ui.components.DetourToggleRow
 import dev.detour.ui.components.SplitTunnelDialog
+import dev.detour.ui.components.DiagnosisDialog
 import dev.detour.ui.theme.LocalDetourMotion
 import dev.detour.ui.theme.LocalDetourSpacing
 import androidx.compose.ui.draw.drawBehind
@@ -363,6 +364,7 @@ fun SettingsScreen(
     var splitMode by remember { mutableStateOf(SplitTunnelStore.getMode(context)) }
     var splitPackages by remember { mutableStateOf(SplitTunnelStore.getPackages(context)) }
     var showSplitDialog by remember { mutableStateOf(false) }
+    var showDiagnosisDialog by remember { mutableStateOf(false) }
     val status by KernelState.status.collectAsState()
     // `pending` is a question about the *running* engine, so it is only asked while
     // one is running — and only in VPN mode. Proxy mode takes no kernel settings at
@@ -790,6 +792,19 @@ fun SettingsScreen(
                     hint = splitSummary,
                     actionLabel = stringResource(R.string.split_tunnel_configure),
                     onClick = { showSplitDialog = true },
+                )
+            },
+        )
+
+        val diagTitle = stringResource(R.string.diag_title)
+        val diagHint = stringResource(R.string.diag_entry_hint)
+        add(
+            SettingsRow(SettingsPage.CONNECTION, listOf(diagTitle, diagHint)) {
+                DetourActionRow(
+                    label = diagTitle,
+                    hint = diagHint,
+                    actionLabel = stringResource(R.string.diag_entry_action),
+                    onClick = { showDiagnosisDialog = true },
                 )
             },
         )
@@ -1983,6 +1998,10 @@ fun SettingsScreen(
                 }
             },
         )
+    }
+
+    if (showDiagnosisDialog) {
+        DiagnosisDialog(onDismiss = { showDiagnosisDialog = false })
     }
 
     if (showAddSource) {
