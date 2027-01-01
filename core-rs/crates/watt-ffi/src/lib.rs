@@ -358,6 +358,20 @@ impl InFlight {
         }
         self.busy.load(Ordering::Acquire) == 0
     }
+
+    /// Close the door and wait for every accepted accessor to leave.
+    ///
+    /// Unlike [`Self::close_and_drain`], this has no poll limit: proxy handles
+    /// are kept alive by reference-counted leases, so stopping must not tear
+    /// down the worker while an accepted accessor is still using it. Callers
+    /// of `watt_proxy_stop` and `watt_mitm_stop` run on a separate thread from
+    /// their accessors; the worker never holds a lease on its own entry.
+    fn close_and_wait(&self) {
+        self.closing.store(true, Ordering::Release);
+        while self.busy.load(Ordering::Acquire) != 0 {
+            thread::yield_now();
+        }
+    }
 }
 
 /// A claim on an engine, released when it goes out of scope.
@@ -1777,12 +1791,7 @@ pub unsafe extern "C" fn watt_proxy_stop(proxy: *mut WattProxy) {
     // No new reader can be accepted now (the entry is out of the registry).
     // Close the gate and wait for the readers that were already accepted. This
     // loop holds no lock the readers need, so it cannot deadlock against them.
-    if !entry.in_flight.close_and_drain(FREE_SPIN_LIMIT) {
-        // The entry is reference-counted, so the readers still inside keep it
-        // alive and the worker does not touch it; there is nothing unsafe to
-        // leak. Log it because a reader stuck this long is itself a bug.
-        log::error!("watt: a proxy accessor was still running while the proxy was stopped");
-    }
+    entry.in_flight.close_and_wait();
     entry.stop.store(true, Ordering::SeqCst);
     let worker = entry
         .worker
@@ -2090,9 +2099,7 @@ pub unsafe extern "C" fn watt_mitm_stop(handle: *mut WattMitm) {
         );
         return;
     };
-    if !entry.in_flight.close_and_drain(FREE_SPIN_LIMIT) {
-        log::error!("watt: a mitm accessor was still running while the proxy was stopped");
-    }
+    entry.in_flight.close_and_wait();
     // Dropping the box stops the listener: `Proxy`'s `Drop` sets the stop flag
     // and joins the accept loop, and the authority drops with the entry. Any
     // reader that somehow outlived the drain still holds an `Arc`, so the proxy
