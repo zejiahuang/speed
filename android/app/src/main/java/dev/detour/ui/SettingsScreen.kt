@@ -143,6 +143,7 @@ enum class SettingsPage(
     @StringRes val summaryRes: Int,
 ) {
     CONNECTION(R.string.settings_section_connection, R.string.settings_page_connection),
+    DNS(R.string.settings_section_dns, R.string.settings_page_dns),
     LOGS(R.string.settings_section_logs, R.string.settings_page_logs),
     APPEARANCE(R.string.settings_section_appearance, R.string.settings_page_appearance),
     ADVANCED(R.string.settings_section_advanced, R.string.settings_page_advanced),
@@ -1056,7 +1057,7 @@ fun SettingsScreen(
         }
         add(
             SettingsRow(
-                page = SettingsPage.CONNECTION,
+                page = SettingsPage.DNS,
                 searchText = buildList {
                     add(resolverLabel)
                     add(resolverHint)

@@ -388,6 +388,8 @@
     <string name="log_network_recovery">网络已切换，正在自动恢复 VPN 隧道</string>
     <string name="log_network_recovery_unavailable">无法监听网络变化，自动恢复未启用（%1$s）</string>
     <string name="settings_scene_profile">场景配置</string>
+    <string name="settings_section_dns">DNS 中心</string>
+    <string name="settings_page_dns">管理上游解析器、自定义 DoH 与引导地址；仅在 VPN 模式生效</string>
     <string name="settings_scene_profile_hint">一键组合省电、离线规则和断网恢复；连接与规则设置在下次连接时生效</string>
     <string name="settings_scene_profile_custom">当前为自定义组合，选择场景会覆盖对应三项设置</string>
     <string name="scene_balanced_title">均衡日常</string>

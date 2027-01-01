@@ -388,6 +388,8 @@
     <string name="log_network_recovery">Network changed; restoring the VPN tunnel automatically</string>
     <string name="log_network_recovery_unavailable">Cannot observe network changes; automatic recovery is unavailable (%1$s)</string>
     <string name="settings_scene_profile">Scene profile</string>
+    <string name="settings_section_dns">DNS center</string>
+    <string name="settings_page_dns">Manage the upstream resolver, custom DoH and bootstrap address; VPN mode only</string>
     <string name="settings_scene_profile_hint">One-tap power, offline-rule and network-recovery combination; connection and rule changes apply on the next connection</string>
     <string name="settings_scene_profile_custom">Custom combination; choosing a scene overwrites these three settings</string>
     <string name="scene_balanced_title">Balanced</string>
