@@ -39,7 +39,8 @@ class SceneAutomationTest {
     }
 
     @Test fun capturesManualBaselineAppliesAndRestoresIt() {
-        val off = AutomationConditions(false, 80, false, true)
+        // All enabled rule conditions are false, so charging must restore the captured baseline.
+        val off = AutomationConditions(false, 80, false, false)
         val on = off.copy(charging = true)
         val start = AutomationState(enabled = all)
         val applied = SceneAutomationReducer.reduce(start, on, original)
