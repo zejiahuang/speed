@@ -5,6 +5,7 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.net.VpnService
 import android.os.Build
 import android.os.ParcelFileDescriptor
@@ -459,7 +460,37 @@ class DetourVpnService : VpnService() {
             // The kernel answers DNS from the rule set, so the tunnel has to be
             // the resolver the system hands out.
             .addDnsServer(TUNNEL_DNS)
-            .addDisallowedApplication(packageName)
+
+        // Per-app routing is applied before the interface is established: the
+        // package list is part of the VPN consent, not a runtime firewall rule.
+        // Keep going if an app was uninstalled after it was selected.
+        val splitPlan = SplitTunnelStore.getPlan(this)
+        val splitRouting = splitPlan.routing(packageName)
+        var allowedAdded = 0
+        for (pkg in splitRouting.allowed) {
+            try {
+                builder.addAllowedApplication(pkg)
+                allowedAdded++
+            } catch (_: PackageManager.NameNotFoundException) {
+                KernelState.log(this, KernelState.LogEntry.Level.WARN, TAG, R.string.log_split_tunnel_skipped, pkg)
+            }
+        }
+        // An include list whose apps have all been uninstalled would otherwise
+        // leave Builder with no allowed packages, which Android interprets as
+        // "route every app". Fall back explicitly to normal full-device VPN
+        // routing instead. If at least one allowed app remains, Android excludes
+        // every other app (including Detour) on its own.
+        if (splitPlan.mode == SplitTunnelMode.INCLUDE && splitRouting.allowed.isNotEmpty() && allowedAdded == 0) {
+            builder.addDisallowedApplication(packageName)
+            KernelState.log(this, KernelState.LogEntry.Level.WARN, TAG, R.string.log_split_tunnel_allowlist_empty)
+        }
+        for (pkg in splitRouting.disallowed) {
+            try {
+                builder.addDisallowedApplication(pkg)
+            } catch (_: PackageManager.NameNotFoundException) {
+                KernelState.log(this, KernelState.LogEntry.Level.WARN, TAG, R.string.log_split_tunnel_skipped, pkg)
+            }
+        }
 
         // The public space, one prefix at a time. [PUBLIC_ROUTES] explains why the
         // private ranges are left out of the claim rather than claimed and refused.
