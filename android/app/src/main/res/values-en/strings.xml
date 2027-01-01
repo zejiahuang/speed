@@ -828,4 +828,8 @@
     <string name="log_dns_no_socket">DNS responder could not bind %1$s (%2$s); no DNS redirect was installed this time</string>
     <string name="log_dns_stopped">DNS responder stopped receiving: %1$s</string>
     <string name="log_dns_handle_failed">DNS responder failed on %1$s: %2$s</string>
+
+    <string name="err_offline_update">Updates are not checked in offline mode. Turn off offline mode first.</string>
+    <string name="log_optimise_offline">Offline mode blocked node benchmarking; no network request was made</string>
+    <string name="rules_optimise_offline">Benchmarking is unavailable offline. Turn off offline mode to optimise again.</string>
 </resources>
