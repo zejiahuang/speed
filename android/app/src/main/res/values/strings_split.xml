@@ -1,0 +1,26 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="split_tunnel_title">分应用分流</string>
+    <string name="split_tunnel_summary_off">关闭 · 所有应用经 VPN</string>
+    <string name="split_tunnel_summary_exclude">已排除 %1$d 个应用（直连）</string>
+    <string name="split_tunnel_summary_include">仅所选 %1$d 个应用经 VPN</string>
+    <string name="split_tunnel_configure">配置</string>
+    <string name="split_tunnel_dialog_title">分应用分流</string>
+    <string name="split_tunnel_intro">仅 VPN 模式生效。保存后会立即重连正在运行的 VPN；代理与 Root 模式不受影响。</string>
+    <string name="split_tunnel_mode_off">关闭：所有应用经 VPN</string>
+    <string name="split_tunnel_mode_exclude">排除所选应用：这些应用直连</string>
+    <string name="split_tunnel_mode_include">仅所选应用经 VPN：其他应用直连</string>
+    <string name="split_tunnel_search">搜索应用名称或包名</string>
+    <string name="split_tunnel_loading">正在读取应用列表…</string>
+    <string name="split_tunnel_empty">没有匹配的应用</string>
+    <string name="split_tunnel_selected_count">已选 %1$d 个应用</string>
+    <string name="split_tunnel_clear">清空选择</string>
+    <string name="split_tunnel_include_needs_selection">“仅所选应用”至少需要选择一个应用</string>
+    <string name="split_tunnel_note">本应用始终不进入隧道，以保证上游连接不被回环捕获。其他 VPN、工作资料或没有启动入口的应用不会出现在列表中。</string>
+    <string name="split_tunnel_saved">分应用分流已保存，下次启动 VPN 时生效</string>
+    <string name="split_tunnel_reconnecting">分应用分流已保存，正在重连 VPN</string>
+    <string name="split_tunnel_apply">保存</string>
+    <string name="split_tunnel_cancel">取消</string>
+    <string name="log_split_tunnel_skipped">分应用分流：已跳过不可用的应用 %1$s</string>
+    <string name="log_split_tunnel_allowlist_empty">分应用分流：所选应用均已不可用，已回退为全部应用经 VPN</string>
+</resources>
