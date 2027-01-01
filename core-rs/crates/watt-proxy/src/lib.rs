@@ -735,16 +735,15 @@ fn handle(mut client: TcpStream, router: &Mutex<Router>, stats: &Stats) -> io::R
         stats,
     );
     let copied = relayed.result;
-    if tunnelled || relayed.replied {
-        // A CONNECT session was served once its tunnel response went out. An
-        // ordinary HTTP exchange counts only after an upstream byte arrived:
-        // a silent candidate chain ends in a clean 502 and is a dial failure,
-        // not a served request.
+    if tunnelled {
+        // A CONNECT session was served once its tunnel response went out.
         stats.served.fetch_add(1, Ordering::Relaxed);
-    } else {
+    } else if !relayed.replied {
         // Ordinary HTTP: nothing from an upstream has reached the client, so a
         // silent candidate chain is still a clean 502 rather than a truncated
-        // success. A CONNECT already sent its 200 and can only close.
+        // success. A CONNECT already sent its 200 and can only close. Successful
+        // forwarded exchanges are counted inside relay before the first byte is
+        // written, so the counter cannot lag behind what the client observed.
         stats.dial_failures.fetch_add(1, Ordering::Relaxed);
         let _ = response(&mut client, "502 Bad Gateway\r\n\r\n");
     }
@@ -1528,6 +1527,12 @@ fn relay(
             let result = (|| -> io::Result<SessionBytes> {
                 upstream.set_read_timeout(None)?;
                 client.set_read_timeout(None)?;
+                if client_ends_session {
+                    // Ordinary forwarded HTTP is counted before the first
+                    // upstream byte reaches the client. CONNECT was already
+                    // counted when its 200 tunnel response went out.
+                    stats.served.fetch_add(1, Ordering::Relaxed);
+                }
                 client.write_all(&reply)?;
                 stats.record_bytes(Direction::ToClient, reply.len() as u64);
                 let mut bytes =
