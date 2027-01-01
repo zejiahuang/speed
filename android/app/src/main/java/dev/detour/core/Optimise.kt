@@ -225,6 +225,10 @@ object Optimise {
     fun start(context: Context): Boolean {
         if (running?.isActive == true) return false
         val app = context.applicationContext
+        if (Prefs.of(app).offline) {
+            KernelState.log(app, KernelState.LogEntry.Level.WARN, TAG, R.string.log_optimise_offline)
+            return false
+        }
         running = scope.launch {
             _progress.value = Progress(0, 0)
             val document = runCatching { RulesRepository.load(app) }.getOrNull()

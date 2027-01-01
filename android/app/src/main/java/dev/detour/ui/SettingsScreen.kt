@@ -2493,9 +2493,11 @@ private fun OptimiseRow() {
     val summary = remember(progress) { Optimise.summary(context) }
     val measuredAt = remember(progress) { Optimise.measuredAt(context) }
     val running = progress
+    val offline = Prefs.of(context).offline
     DetourActionRow(
         label = stringResource(R.string.rules_optimise),
         hint = when {
+            offline -> stringResource(R.string.rules_optimise_offline)
             running != null ->
                 stringResource(R.string.rules_optimise_running, running.done, running.total)
             measuredAt == 0L -> stringResource(R.string.rules_optimise_hint)
@@ -2510,7 +2512,8 @@ private fun OptimiseRow() {
             if (running != null) R.string.rules_optimise_cancel else R.string.rules_optimise_action,
         ),
         onAction = {
-            if (running != null) Optimise.cancel() else Optimise.start(context)
+            if (running != null) Optimise.cancel()
+            else if (!Prefs.of(context).offline) Optimise.start(context)
         },
     )
 }

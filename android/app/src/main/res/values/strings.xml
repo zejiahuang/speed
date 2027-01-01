@@ -828,4 +828,8 @@
     <string name="log_dns_no_socket">DNS 应答器无法绑定 %1$s（%2$s），本次不安装 DNS 重定向</string>
     <string name="log_dns_stopped">DNS 应答器已停止接收：%1$s</string>
     <string name="log_dns_handle_failed">DNS 应答器处理 %1$s 出错：%2$s</string>
+
+    <string name="err_offline_update">离线模式下不检查更新；请先关闭离线模式</string>
+    <string name="log_optimise_offline">离线模式已阻止节点测速，未发起网络请求</string>
+    <string name="rules_optimise_offline">离线模式下不可测速；关闭离线模式后可重新优选</string>
 </resources>
