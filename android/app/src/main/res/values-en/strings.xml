@@ -387,6 +387,17 @@
     <string name="settings_auto_recover_network_hint">Rebuild a running VPN tunnel after switching between Wi‑Fi and mobile data; applies on the next connection</string>
     <string name="log_network_recovery">Network changed; restoring the VPN tunnel automatically</string>
     <string name="log_network_recovery_unavailable">Cannot observe network changes; automatic recovery is unavailable (%1$s)</string>
+    <string name="settings_scene_profile">Scene profile</string>
+    <string name="settings_scene_profile_hint">One-tap power, offline-rule and network-recovery combination; connection and rule changes apply on the next connection</string>
+    <string name="settings_scene_profile_custom">Custom combination; choosing a scene overwrites these three settings</string>
+    <string name="scene_balanced_title">Balanced</string>
+    <string name="scene_balanced_summary">Smart power, online rules, automatic network recovery</string>
+    <string name="scene_performance_title">Performance</string>
+    <string name="scene_performance_summary">Fastest refresh cadence, online rules, automatic recovery</string>
+    <string name="scene_battery_title">Battery saver</string>
+    <string name="scene_battery_summary">Deep power saving, online rules, manual reconnect after network changes</string>
+    <string name="scene_offline_title">Offline first</string>
+    <string name="scene_offline_summary">Smart power, offline rules only, no automatic network reconnect</string>
     <string name="settings_restore_defaults">Restore default settings</string>
     <string name="settings_restore_defaults_hint">Added rule sources are cleared as well</string>
     <string name="settings_restore_confirm_title">Restore default settings?</string>

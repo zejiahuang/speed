@@ -792,6 +792,36 @@ fun SettingsScreen(
             },
         )
 
+        val sceneLabel = stringResource(R.string.settings_scene_profile)
+        val sceneHint = stringResource(R.string.settings_scene_profile_hint)
+        val sceneCustom = stringResource(R.string.settings_scene_profile_custom)
+        val sceneSelected = ScenePresets.matching(prefs, powerMode)?.id ?: "custom"
+        add(
+            SettingsRow(
+                page = SettingsPage.CONNECTION,
+                searchText = buildList {
+                    add(sceneLabel)
+                    add(sceneHint)
+                    add(sceneCustom)
+                    SceneProfile.entries.forEach { add(stringResource(it.titleRes)) }
+                },
+            ) {
+                DetourChoiceRow(
+                    label = sceneLabel,
+                    hint = if (sceneSelected == "custom") sceneCustom else sceneHint,
+                    options = SceneProfile.entries.map { it.id to it.titleRes },
+                    selected = sceneSelected,
+                    onSelect = { id ->
+                        val scene = SceneProfile.fromId(id)
+                        if (scene != null) {
+                            ScenePresets.apply(context, scene)
+                            powerMode = PowerStore.get(context)
+                        }
+                    },
+                )
+            },
+        )
+
         val splitTitle = stringResource(R.string.split_tunnel_title)
         val splitSummary = when (splitMode) {
             SplitTunnelMode.OFF -> stringResource(R.string.split_tunnel_summary_off)

@@ -387,6 +387,17 @@
     <string name="settings_auto_recover_network_hint">VPN 运行中切换到 Wi‑Fi 或移动数据后自动重建隧道；下次连接时生效</string>
     <string name="log_network_recovery">网络已切换，正在自动恢复 VPN 隧道</string>
     <string name="log_network_recovery_unavailable">无法监听网络变化，自动恢复未启用（%1$s）</string>
+    <string name="settings_scene_profile">场景配置</string>
+    <string name="settings_scene_profile_hint">一键组合省电、离线规则和断网恢复；连接与规则设置在下次连接时生效</string>
+    <string name="settings_scene_profile_custom">当前为自定义组合，选择场景会覆盖对应三项设置</string>
+    <string name="scene_balanced_title">均衡日常</string>
+    <string name="scene_balanced_summary">智能省电、在线规则、自动恢复网络</string>
+    <string name="scene_performance_title">性能优先</string>
+    <string name="scene_performance_summary">最快刷新节奏、在线规则、自动恢复网络</string>
+    <string name="scene_battery_title">续航优先</string>
+    <string name="scene_battery_summary">深度省电、在线规则，网络切换后手动重连</string>
+    <string name="scene_offline_title">离线优先</string>
+    <string name="scene_offline_summary">智能省电、只使用离线规则，不自动重连网络</string>
     <string name="settings_restore_defaults">恢复默认设置</string>
     <string name="settings_restore_defaults_hint">已添加的规则源会一起清掉</string>
     <string name="settings_restore_confirm_title">恢复默认设置？</string>
