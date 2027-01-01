@@ -253,7 +253,8 @@ class DetourVpnService : VpnService() {
         if (!Prefs.of(this).autoRecoverNetwork) return
         val manager = getSystemService(ConnectivityManager::class.java) ?: return
         recoveryArmed = false
-        val callback = object : ConnectivityManager.NetworkCallback() {
+        lateinit var callback: ConnectivityManager.NetworkCallback
+        callback = object : ConnectivityManager.NetworkCallback() {
             override fun onAvailable(network: Network) {
                 val caps = runCatching { manager.getNetworkCapabilities(network) }.getOrNull()
                 val underlying = NetworkRecoveryPolicy.isUnderlyingInternet(
