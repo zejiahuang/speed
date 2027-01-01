@@ -2173,10 +2173,12 @@ mod tests {
         let silent_stream = silent_accept.join().expect("silent accept thread").expect("rule address was dialled");
         drop(silent_stream);
         origin.join().expect("origin thread");
-        assert_eq!(stats.served.load(Ordering::Relaxed), 1);
-        assert_eq!(stats.dial_failures.load(Ordering::Relaxed), 0);
+        // The client can observe EOF before the serving thread has finished its
+        // post-session accounting. Stop and join it before inspecting counters.
         stop.store(true, Ordering::Relaxed);
         let _ = serving.join();
+        assert_eq!(stats.served.load(Ordering::Relaxed), 1);
+        assert_eq!(stats.dial_failures.load(Ordering::Relaxed), 0);
     }
 
     #[test]
