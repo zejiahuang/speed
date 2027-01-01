@@ -1,0 +1,33 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  省电模式（power_*）文案：模式名称、行为说明与耗电提示。
+
+  这些字符串由 PowerMode 枚举直接引用，因此每个模式的三个资源 id 必须与
+  PowerMode.kt 保持一致：power_mode_<id>_title / _summary / _battery。
+  单独放在本文件而不是 strings.xml，是为了让省电模式的文案可以整体审阅、
+  整体翻译。注意 tools/make-values-en.py 只读取 values/strings.xml，不会
+  处理本文件；如需英文翻译，应另建 values-en/strings_power.xml，不要手改
+  生成的 values-en/strings.xml。未翻译时英文系统会回退显示这里的简体中文。
+-->
+<resources>
+    <!-- 设置项的分组标题：省电模式选择器上方。 -->
+    <string name="power_mode_title">省电模式</string>
+
+    <!-- 分组说明：解释模式影响哪些行为，以及什么不受影响。 -->
+    <string name="power_mode_background_note">后台维护包括自动检查更新、规则自动刷新和每日优选等可选的联网任务。手动刷新、手动检查以及隧道本身的转发不受省电模式限制。</string>
+
+    <!-- PERFORMANCE：性能优先。标题、行为说明、耗电提示。 -->
+    <string name="power_mode_performance_title">性能优先</string>
+    <string name="power_mode_performance_summary">采样与轮询保持最快节奏：界面速率每 0.25 秒更新一次，统计最快每秒刷新，root 模式的 hosts 检查缩短到每 3 秒一次。无论是否亮屏、是否接通电源，都不放慢，也不推迟任何后台维护。</string>
+    <string name="power_mode_performance_battery">耗电最高。适合接通电源时使用，或你对实时速率与统计刷新的及时性要求最高的情况。</string>
+
+    <!-- SMART：智能省电（默认）。标题、行为说明、耗电提示。 -->
+    <string name="power_mode_smart_title">智能省电</string>
+    <string name="power_mode_smart_summary">默认模式。亮屏或接通电源时保持原有节奏；息屏且未接通电源时，无论隧道是否在运行都会放慢：界面速率每 2 秒采样一次，统计与 hosts 检查放慢到每 15 秒一次。若此时隧道正在运行，还会推迟可选的后台维护；没有隧道在运行时，息屏也不推迟后台维护。</string>
+    <string name="power_mode_smart_battery">默认的省电选择。用电池时只在息屏后放慢，接通电源后即使息屏也保持原有节奏；隧道本身的传输不会因为息屏而暂停。</string>
+
+    <!-- SAVER：极致省电。标题、行为说明、耗电提示。 -->
+    <string name="power_mode_saver_title">极致省电</string>
+    <string name="power_mode_saver_summary">用电池时进一步拉长间隔：亮屏时界面每 1 秒采样、统计每 10 秒刷新；息屏后界面每 3 秒采样、统计与 hosts 检查每 30 秒一次、代理轮询每秒一次，并暂停全部可选的后台维护。接通电源后恢复较快节奏（界面每 1 秒采样、统计每 5 秒刷新），并允许后台维护。</string>
+    <string name="power_mode_saver_battery">最省电。用电池时自动检查更新、规则自动刷新与每日优选都会暂停，息屏后速率显示与统计明显变慢；手动操作和隧道转发不受影响，接通电源后自动恢复。</string>
+</resources>
