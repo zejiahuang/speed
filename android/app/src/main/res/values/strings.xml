@@ -383,6 +383,10 @@
     <string name="settings_advanced_collapse">收起高级设置</string>
     <string name="settings_auto_connect">启动时自动连接</string>
     <string name="settings_auto_connect_hint">打开 App 时若已有 VPN 授权，就自动建立隧道</string>
+    <string name="settings_auto_recover_network">网络变化后自动恢复</string>
+    <string name="settings_auto_recover_network_hint">VPN 运行中切换到 Wi‑Fi 或移动数据后自动重建隧道；下次连接时生效</string>
+    <string name="log_network_recovery">网络已切换，正在自动恢复 VPN 隧道</string>
+    <string name="log_network_recovery_unavailable">无法监听网络变化，自动恢复未启用（%1$s）</string>
     <string name="settings_restore_defaults">恢复默认设置</string>
     <string name="settings_restore_defaults_hint">已添加的规则源会一起清掉</string>
     <string name="settings_restore_confirm_title">恢复默认设置？</string>

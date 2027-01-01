@@ -383,6 +383,10 @@
     <string name="settings_advanced_collapse">Hide advanced settings</string>
     <string name="settings_auto_connect">Connect automatically at launch</string>
     <string name="settings_auto_connect_hint">When the app opens and VPN authorisation is already granted, bring the tunnel up</string>
+    <string name="settings_auto_recover_network">Recover after network changes</string>
+    <string name="settings_auto_recover_network_hint">Rebuild a running VPN tunnel after switching between Wi‑Fi and mobile data; applies on the next connection</string>
+    <string name="log_network_recovery">Network changed; restoring the VPN tunnel automatically</string>
+    <string name="log_network_recovery_unavailable">Cannot observe network changes; automatic recovery is unavailable (%1$s)</string>
     <string name="settings_restore_defaults">Restore default settings</string>
     <string name="settings_restore_defaults_hint">Added rule sources are cleared as well</string>
     <string name="settings_restore_confirm_title">Restore default settings?</string>

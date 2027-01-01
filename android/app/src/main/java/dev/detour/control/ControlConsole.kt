@@ -689,6 +689,7 @@ object ControlConsole {
             .put("home_rate", prefs.homeShowRate)
             .put("confirm_disconnect", prefs.confirmDisconnect)
             .put("auto_connect", prefs.autoConnect)
+            .put("auto_recover_network", prefs.autoRecoverNetwork)
             // Reported like any other string setting so `set update_url <url>`
             // can be read back and confirmed. An empty value is the real
             // "not configured" state, not a missing key, which is why it is
@@ -761,6 +762,7 @@ object ControlConsole {
             "home_rate" -> asBool?.let { prefs.updateHomeShowRate(it) } ?: return bad("bool")
             "confirm_disconnect" -> asBool?.let { prefs.updateConfirmDisconnect(it) } ?: return bad("bool")
             "auto_connect" -> asBool?.let { prefs.updateAutoConnect(it) } ?: return bad("bool")
+            "auto_recover_network" -> asBool?.let { prefs.updateAutoRecoverNetwork(it) } ?: return bad("bool")
             "developer_view" -> asBool?.let { prefs.updateDeveloperView(it) } ?: return bad("bool")
             "failure_cooldown" -> asInt?.let { prefs.updateFailureCooldown(it) } ?: return bad("int")
             "max_candidates" -> asInt?.let { prefs.updateMaxCandidates(it) } ?: return bad("int")

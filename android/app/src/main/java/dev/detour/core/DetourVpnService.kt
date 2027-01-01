@@ -6,9 +6,14 @@ import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
+import android.net.NetworkRequest
 import android.net.VpnService
 import android.os.Build
 import android.os.ParcelFileDescriptor
+import android.os.SystemClock
 import androidx.core.app.NotificationCompat
 import dev.detour.MainActivity
 import dev.detour.R
@@ -67,6 +72,15 @@ class DetourVpnService : VpnService() {
      */
     private var dnsRedirect: DnsRedirect? = null
     private var tunnel: ParcelFileDescriptor? = null
+
+    // Automatic recovery is armed only after the tunnel is ON. The first
+    // callback describes the network that was already there; only a later
+    // underlying network arrival schedules a debounced rebuild.
+    private var recoveryCallback: ConnectivityManager.NetworkCallback? = null
+    private var recoveryJob: Job? = null
+    private var recoveryArmed = false
+    private var recoveryEpoch = 0L
+    private var lastRecoveryAt = 0L
 
     /**
      * Set by [fail] so the stop that follows keeps the error on screen.
@@ -229,6 +243,97 @@ class DetourVpnService : VpnService() {
     }
 
     /**
+     * Watch for a new non-VPN Internet network while the VPN is running. The
+     * callback never brings up a stopped tunnel and never handles the VPN's own
+     * network. Callbacks arrive on a binder thread; the restart itself is
+     * debounced on the service scope and runs only after a short settle time.
+     */
+    private fun startNetworkRecovery() {
+        stopNetworkRecovery()
+        if (!Prefs.of(this).autoRecoverNetwork) return
+        val manager = getSystemService(ConnectivityManager::class.java) ?: return
+        recoveryArmed = false
+        val callback = object : ConnectivityManager.NetworkCallback() {
+            override fun onAvailable(network: Network) {
+                val caps = runCatching { manager.getNetworkCapabilities(network) }.getOrNull()
+                val underlying = NetworkRecoveryPolicy.isUnderlyingInternet(
+                    isVpn = caps?.hasTransport(NetworkCapabilities.TRANSPORT_VPN) == true,
+                    hasInternet = caps?.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) == true,
+                )
+                if (!underlying) return
+                synchronized(this@DetourVpnService) {
+                    if (recoveryCallback !== callback || !recoveryArmed) return
+                    recoveryEpoch++
+                    val epoch = recoveryEpoch
+                    recoveryJob?.cancel()
+                    recoveryJob = scope.launch {
+                        delay(NetworkRecoveryPolicy.SETTLE_MS)
+                        val stillCurrent = synchronized(this@DetourVpnService) {
+                            recoveryCallback === callback && recoveryEpoch == epoch
+                        }
+                        if (!stillCurrent) return@launch
+                        val status = KernelState.status.value
+                        val now = SystemClock.elapsedRealtime()
+                        if (!NetworkRecoveryPolicy.mayRestart(
+                                phase = status.phase,
+                                mode = status.mode,
+                                enabled = Prefs.of(this@DetourVpnService).autoRecoverNetwork,
+                                lastRestartAtMillis = lastRecoveryAt,
+                                nowMillis = now,
+                            )
+                        ) return@launch
+                        lastRecoveryAt = now
+                        KernelState.log(
+                            this@DetourVpnService,
+                            KernelState.LogEntry.Level.INFO,
+                            TAG,
+                            R.string.log_network_recovery,
+                        )
+                        restart(KernelState.Mode.VPN)
+                    }
+                }
+            }
+        }
+        try {
+            val request = NetworkRequest.Builder()
+                .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+                .build()
+            manager.registerNetworkCallback(request, callback)
+            recoveryCallback = callback
+        } catch (err: RuntimeException) {
+            KernelState.log(
+                this,
+                KernelState.LogEntry.Level.WARN,
+                TAG,
+                R.string.log_network_recovery_unavailable,
+                err.javaClass.simpleName,
+            )
+            return
+        }
+        scope.launch {
+            delay(NetworkRecoveryPolicy.ARM_GRACE_MS)
+            synchronized(this@DetourVpnService) {
+                if (recoveryCallback === callback) recoveryArmed = true
+            }
+        }
+    }
+
+    @Synchronized
+    private fun stopNetworkRecovery() {
+        recoveryEpoch++
+        recoveryArmed = false
+        recoveryJob?.cancel()
+        recoveryJob = null
+        val callback = recoveryCallback
+        recoveryCallback = null
+        if (callback != null) {
+            runCatching {
+                getSystemService(ConnectivityManager::class.java)?.unregisterNetworkCallback(callback)
+            }
+        }
+    }
+
+    /**
      * The mode that needs neither TUN nor root.
      *
      * No tunnel, no `VpnService` consent, no protector — the kernel simply listens
@@ -324,6 +429,7 @@ class DetourVpnService : VpnService() {
             R.string.log_kernel_started_vpn,
         )
         updateNotification(getString(R.string.home_state_on))
+        startNetworkRecovery()
 
         runLoop()
     }
@@ -898,6 +1004,7 @@ class DetourVpnService : VpnService() {
         // anything running" has to be read *before* `stopLoop()` clears `loop`:
         // logging unconditionally reported two disconnects for one, and reported
         // a disconnect after a start that never succeeded.
+        stopNetworkRecovery()
         val wasRunning = loop != null || engine != null || proxy != null ||
             mitm != null || rootSession != null || tunnel != null
         runBlocking { stopLoop() }

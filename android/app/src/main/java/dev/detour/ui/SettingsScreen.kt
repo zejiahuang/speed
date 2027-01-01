@@ -779,6 +779,19 @@ fun SettingsScreen(
             },
         )
 
+        val autoRecoverLabel = stringResource(R.string.settings_auto_recover_network)
+        val autoRecoverHint = stringResource(R.string.settings_auto_recover_network_hint)
+        add(
+            SettingsRow(SettingsPage.CONNECTION, listOf(autoRecoverLabel, autoRecoverHint)) {
+                DetourToggleRow(
+                    label = autoRecoverLabel,
+                    hint = autoRecoverHint,
+                    checked = prefs.autoRecoverNetwork,
+                    onChange = { prefs.updateAutoRecoverNetwork(it) },
+                )
+            },
+        )
+
         val splitTitle = stringResource(R.string.split_tunnel_title)
         val splitSummary = when (splitMode) {
             SplitTunnelMode.OFF -> stringResource(R.string.split_tunnel_summary_off)
