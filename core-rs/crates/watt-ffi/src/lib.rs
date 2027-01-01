@@ -1689,7 +1689,9 @@ pub unsafe extern "C" fn watt_proxy_replace_rules(
         set_last_error("the proxy is not running");
         return -1;
     };
-    match lease.entry.router.lock() {
+    // Keep the guard's result in a local so it is dropped before the lease:
+    // ProxyLease's Drop needs exclusive access to the registry entry.
+    let outcome = match lease.entry.router.lock() {
         Ok(mut router) => {
             router.replace_rules(parsed);
             0
@@ -1701,7 +1703,8 @@ pub unsafe extern "C" fn watt_proxy_replace_rules(
             set_last_error("the proxy's rule table is poisoned");
             -1
         }
-    }
+    };
+    outcome
 }
 
 /// The port the proxy is actually listening on.
