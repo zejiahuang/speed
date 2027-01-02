@@ -218,14 +218,16 @@ fun EgressStatusCard(modifier: Modifier = Modifier) {
                                     color = MaterialTheme.colorScheme.error,
                                 )
                             }
+                            val exportSubject = stringResource(R.string.flight_export_subject)
+                            val exportChooser = stringResource(R.string.flight_export_chooser)
                             TextButton(onClick = {
                                 val send = Intent(Intent.ACTION_SEND).apply {
                                     type = "text/plain"
-                                    putExtra(Intent.EXTRA_SUBJECT, context.getString(R.string.flight_export_subject))
+                                    putExtra(Intent.EXTRA_SUBJECT, exportSubject)
                                     putExtra(Intent.EXTRA_TEXT, FlightReport.redacted(flight))
                                 }
                                 context.startActivity(
-                                    Intent.createChooser(send, context.getString(R.string.flight_export_chooser))
+                                    Intent.createChooser(send, exportChooser)
                                 )
                             }) {
                                 Text(stringResource(R.string.flight_export))
