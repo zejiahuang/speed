@@ -18,13 +18,13 @@ pub struct FlightRecord {
     pub opened_ms: u64,
     pub duration_ms: u64,
     pub host: Option<String>,
-    pub source: SocketAddr,
-    pub destination: SocketAddr,
+    pub source: IpAddr,
+    pub destination: IpAddr,
     pub reason: &'static str,
     pub steered: bool,
     pub candidates: usize,
-    /// Winning address selected by the per-flow race, before port selection.
-    pub winner: Option<IpAddr>,
+    /// Winning socket selected by the per-flow race.
+    pub winner: Option<SocketAddr>,
     pub exit_index: Option<usize>,
     pub exit_label: Option<&'static str>,
     pub bytes_up: u64,
@@ -68,14 +68,15 @@ mod tests {
     use std::net::Ipv4Addr;
 
     fn record(id: u64) -> FlightRecord {
-        let address = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 443);
+        let ip = IpAddr::V4(Ipv4Addr::LOCALHOST);
+        let address = SocketAddr::new(ip, 443);
         FlightRecord {
             id,
             opened_ms: id,
             duration_ms: 1,
             host: Some("example.test".into()),
-            source: address,
-            destination: address,
+            source: ip,
+            destination: ip,
             reason: "rule",
             steered: true,
             candidates: 1,
