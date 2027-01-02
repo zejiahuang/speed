@@ -81,6 +81,7 @@ pub(crate) fn serve(
     let mut destination_host = request.host.clone();
     let mut requested_sni: Option<String> = None;
     let mut user_agent = request.user_agent.clone();
+    let mut replace_user_agent = false;
 
     let (mut upstream, connected, rule_id, kind) = if let Some(rule) = matched {
         let (stream, address) = match dial_watt_upstream(rule) {
@@ -98,6 +99,7 @@ pub(crate) fn serve(
         };
         if let Some(template) = &rule.user_agent {
             user_agent = Some(template.replace("${origin}", request.user_agent.as_deref().unwrap_or("")));
+            replace_user_agent = true;
         }
         if matches!(rule.kind, WattKind::Redirect) {
             destination_host = rule.upstream.clone();
@@ -148,17 +150,20 @@ pub(crate) fn serve(
             "host" => {
                 output.extend_from_slice(format!("Host: {destination_host}\r\n").as_bytes());
             }
-            "user-agent" => {
-                if let Some(ua) = &user_agent {
-                    output.extend_from_slice(format!("User-Agent: {ua}\r\n").as_bytes());
-                } else if header.lower == "user-agent" {
-                    output.extend_from_slice(format!("{}: {}\r\n", header.name, header.value).as_bytes());
-                }
-            }
+            // A rule template replaces the client's header (or adds one when
+            // the client omitted it). Without a template every original
+            // header is preserved byte for byte.
+            "user-agent" if replace_user_agent => {}
+            "user-agent" => output.extend_from_slice(format!("{}: {}\r\n", header.name, header.value).as_bytes()),
             "connection" if !request.upgrade => {}
             _ => {
                 output.extend_from_slice(format!("{}: {}\r\n", header.name, header.value).as_bytes());
             }
+        }
+    }
+    if replace_user_agent {
+        if let Some(ua) = &user_agent {
+            output.extend_from_slice(format!("User-Agent: {ua}\r\n").as_bytes());
         }
     }
     if !request.upgrade {
@@ -169,7 +174,7 @@ pub(crate) fn serve(
     write_all_plain(&mut upstream_tls, &mut upstream, &output)?;
 
     let sni_log = requested_sni.as_deref().unwrap_or("<none>");
-    let ua_rewritten = user_agent.is_some();
+    let ua_rewritten = replace_user_agent;
     log::debug!(
         "mitm-watt: {host}{} -> {destination_host} ({connected}) rule={rule_id:?} kind={kind:?} sni={sni_log} ua_rewritten={ua_rewritten}",
         request.target

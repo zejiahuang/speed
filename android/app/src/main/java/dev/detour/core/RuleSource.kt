@@ -347,9 +347,10 @@ data class RuleSource(
          * `abhuang.dpdns.org` has **no DNS records at all** (A, AAAA and CNAME are
          * all empty), so it cannot be fetched by anything. The
          * `tools/make-watt-rules.py` script now reads Watt Toolkit's public anonymous
-         * accelerator feed and conservatively converts host-level, non-redirect
-         * entries into `rules/watt.txt`. A scheduled workflow refreshes that snapshot
-         * daily; every install still fetches the committed file from this repository.
+         * accelerator feed into `rules/watt.txt`: coarse dial rows for every data
+         * plane plus an ordered policy directive interpreted only by the root-mode
+         * HTTP/1.1 reverse proxy. A scheduled workflow refreshes that snapshot daily;
+         * every install still fetches the committed file from this repository.
          *
          * ```text
          * steamstore-a.akamaihd.net<TAB>store.steampowered.com
@@ -357,9 +358,10 @@ data class RuleSource(
          *
          * The first field is a **name or public address** supplied by the official
          * rule. `watt-rules` reads a non-IP first field as a dial name, so the proxy
-         * gets an address that resolves from this network. Redirects, path-scoped
-         * rules, incompatible proxy modes and Watt's TLS/SNI/User-Agent overrides are
-         * not copied by the converter.
+         * gets an address that resolves from this network. Local and Redirect rules,
+         * path-scoped overrides, FakeServerName and FakeUserAgent are carried in the
+         * separate policy; they never alter VPN or proxy mode. IgnoreSSL provenance
+         * only documents a matched rule, and ServerAccelerate is not implemented.
          *
          * **The name is also what the origin has to be asked for.** Measured against
          * one edge address: the client's own name gave `rc=35`, the target name gave
