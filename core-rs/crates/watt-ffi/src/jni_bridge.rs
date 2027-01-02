@@ -374,7 +374,7 @@ pub extern "system" fn Java_dev_detour_core_Kernel_nativeExportHealing(
 
 #[no_mangle]
 pub extern "system" fn Java_dev_detour_core_Kernel_nativeRestoreHealing(
-    env: JNIEnv,
+    mut env: JNIEnv,
     _class: JClass,
     handle: jlong,
     state: JString,
