@@ -255,6 +255,10 @@ struct Upstream {
     /// direct/local dial. Kept until the dial leaves the window so its outcome
     /// can be charged to the exit that actually carried (or failed) it.
     exit: Option<usize>,
+    /// Ownership token when this dial is the single half-open probe for
+    /// `exit`. A cancelled or losing dial gives the slot back only if this
+    /// token still owns it; a late cleanup must not revoke a newer probe.
+    exit_trial: Option<u64>,
 }
 
 /// One relayed TCP connection.
@@ -2219,6 +2223,7 @@ impl TcpRelay {
         } else {
             None
         };
+        let exit_trial = exit.and_then(|index| self.egress.trial_token(index));
         let proxy = exit.and_then(|index| self.egress.config(index));
         let exit_label = exit.and_then(|index| self.egress.label(index));
         // The handshake names the destination; the socket goes to the proxy.
@@ -2266,6 +2271,7 @@ impl TcpRelay {
                     failed: false,
                     handshake,
                     exit,
+                    exit_trial,
                 };
                 {
                     let flow = self.flows.get_mut(&handle).expect("checked above");
@@ -2824,6 +2830,14 @@ impl TcpRelay {
     /// out of scope.
     fn unlink_upstream(&mut self, up: &Upstream) {
         self.fd_index.remove(&up.socket.raw_fd());
+        // An upstream can leave the window without an outcome: its client may
+        // abort during the probe, a raced dial may lose, or a handshake may
+        // replace the route. Release only the trial this dial actually owns.
+        // After a recorded success/failure the exit is Closed/Open, so this is
+        // a no-op and a stale cleanup cannot reopen or close another attempt.
+        if let (Some(exit), Some(token)) = (up.exit, up.exit_trial) {
+            self.egress.release_trial_if(exit, token);
+        }
         if up.connecting {
             self.dialing = self.dialing.saturating_sub(1);
         }
@@ -4274,6 +4288,7 @@ mod tests {
             failed: false,
             handshake: None,
             exit: None,
+            exit_trial: None,
         });
     }
 
@@ -4350,6 +4365,7 @@ mod tests {
             failed: false,
             handshake: None,
             exit: None,
+            exit_trial: None,
         }
     }
 
@@ -4576,6 +4592,7 @@ mod tests {
             failed: false,
             handshake: None,
             exit: None,
+            exit_trial: None,
         }
     }
 
@@ -4869,6 +4886,7 @@ mod tests {
                     failed: false,
                     handshake: None,
                     exit: None,
+                    exit_trial: None,
                 },                Upstream {
                     socket: done,
                     target,
@@ -4879,6 +4897,7 @@ mod tests {
                     failed: false,
                     handshake: None,
                     exit: None,
+                    exit_trial: None,
                 },
             ],
             vec![stuck_target, target],
@@ -5560,6 +5579,48 @@ mod tests {
         let mut expected = Vec::from(SOCKS5_GREETING);
         expected.extend_from_slice(&SOCKS5_REQUEST);
         assert_eq!(seen, expected, "the backup must be asked for the original destination");
+    }
+
+    #[test]
+    fn abandoning_a_probe_returns_its_slot_without_releasing_a_newer_trial() {
+        let now = Instant::now();
+        let (mut relay, _planner, _handle) = relay_with_window(Vec::new(), Vec::new());
+        let mut pool = EgressPool::new(
+            Some(ProxyConfig {
+                kind: ProxyKind::Socks5,
+                address: "127.0.0.1:1080".parse().unwrap(),
+                username: None,
+                password: None,
+            }),
+            &[],
+        );
+        for _ in 0..crate::egress::EXIT_FAILURE_THRESHOLD {
+            pool.record_failure(0, now, "timeout");
+        }
+        let later = now + EXIT_COOLDOWN;
+        assert_eq!(pool.select_for(later, 0, None), Some(0));
+        let first = pool.trial_token(0).expect("trial issued");
+        relay.egress = pool;
+
+        // The client disappears while the only recovery probe is still dialling.
+        let target: SocketAddr = UNROUTABLE.parse().unwrap();
+        let mut abandoned = dialing_upstream(target, later);
+        abandoned.exit = Some(0);
+        abandoned.exit_trial = Some(first);
+        relay.unlink_upstream(&abandoned);
+        assert_eq!(relay.egress.trial_token(0), None);
+
+        // Another flow can immediately take over the inconclusive probe.
+        assert_eq!(relay.egress.select_for(later, 0, None), Some(0));
+        let second = relay.egress.trial_token(0).expect("fresh trial issued");
+        assert_ne!(first, second);
+
+        // Cleanup of an older raced dial with the same exit index is harmless.
+        let mut stale = dialing_upstream(target, later);
+        stale.exit = Some(0);
+        stale.exit_trial = Some(first);
+        relay.unlink_upstream(&stale);
+        assert_eq!(relay.egress.trial_token(0), Some(second));
     }
 
     #[test]

@@ -400,13 +400,37 @@ impl EgressPool {
     }
 
     /// Give back a half-open trial slot when the local side could not even
-    /// create the socket. That is not evidence against the remote exit.
+    /// create the socket, or when the owning dial is cancelled before an
+    /// outcome. Neither is evidence against the remote exit.
     pub fn release_trial(&mut self, index: usize) {
         if let Some(exit) = self.exits.get_mut(index) {
             if matches!(exit.state, ExitState::HalfOpen { trial: Some(_) }) {
                 exit.state = ExitState::HalfOpen { trial: None };
             }
         }
+    }
+
+    /// The token of the single probe currently allowed through `index`.
+    /// Callers keep this with the dial so a late cleanup can never release a
+    /// newer flow's trial on the same exit.
+    pub fn trial_token(&self, index: usize) -> Option<u64> {
+        match self.exits.get(index)?.state {
+            ExitState::HalfOpen { trial } => trial,
+            ExitState::Closed | ExitState::Open { .. } => None,
+        }
+    }
+
+    /// Release a trial only if `token` still owns it. A completed dial has
+    /// already moved the exit to Closed/Open, so its normal cleanup is a no-op.
+    pub fn release_trial_if(&mut self, index: usize, token: u64) -> bool {
+        let Some(exit) = self.exits.get_mut(index) else {
+            return false;
+        };
+        if exit.state == (ExitState::HalfOpen { trial: Some(token) }) {
+            exit.state = ExitState::HalfOpen { trial: None };
+            return true;
+        }
+        false
     }
 
     /// Diagnostic view, reflecting cooldowns that have elapsed even if no flow
@@ -500,6 +524,33 @@ mod tests {
         assert!(pool.record_success(0, later + EXIT_COOLDOWN));
         assert_eq!(pool.select(later + EXIT_COOLDOWN, 0), Some(0));
         assert_eq!(pool.snapshots(later + EXIT_COOLDOWN)[0].consecutive_failures, 0);
+    }
+
+    #[test]
+    fn canceled_trial_is_released_but_a_stale_owner_cannot_release_the_next_probe() {
+        let now = Instant::now();
+        let mut pool = EgressPool::new(Some(proxy(1)), &[]);
+        for _ in 0..EXIT_FAILURE_THRESHOLD {
+            pool.record_failure(0, now, "timeout");
+        }
+        let later = now + EXIT_COOLDOWN;
+        assert_eq!(pool.select_for(later, 0, None), Some(0));
+        let first = pool.trial_token(0).expect("the trial has an owner");
+        // The client went away before the probe produced any evidence.
+        assert!(pool.release_trial_if(0, first));
+        assert_eq!(pool.trial_token(0), None);
+        assert_eq!(pool.snapshots(later)[0].state, ExitState::HalfOpen { trial: None });
+        // Another flow may now make the one allowed probe.
+        assert_eq!(pool.select_for(later, 0, None), Some(0));
+        let second = pool.trial_token(0).expect("new owner");
+        assert_ne!(first, second);
+        // A late cleanup from the first, cancelled dial must not revoke it.
+        assert!(!pool.release_trial_if(0, first));
+        assert_eq!(pool.trial_token(0), Some(second));
+        // Nor may cleanup undo a completed success/failure.
+        assert!(pool.record_success(0, later));
+        assert!(!pool.release_trial_if(0, second));
+        assert_eq!(pool.snapshots(later)[0].state, ExitState::Closed);
     }
 
     #[test]
