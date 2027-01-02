@@ -38,6 +38,7 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import dev.detour.R
 import dev.detour.core.ConnectionDoctor
 import dev.detour.core.DetourVpnService
+import dev.detour.core.SensitiveClipboard
 import dev.detour.core.DiagnosisReport
 import dev.detour.core.DiagnosticCode
 import dev.detour.core.DiagnosticFinding
@@ -262,7 +263,7 @@ private fun repairIntent(context: Context, kind: RepairKind): Intent? = when (ki
 
 private fun copyReport(context: Context, text: String): Boolean = runCatching {
     val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-    clipboard.setPrimaryClip(ClipData.newPlainText("Detour connection report", text))
+    clipboard.setPrimaryClip(SensitiveClipboard.newSensitivePlainText("Detour connection report", text))
 }.isSuccess
 
 private fun shareReport(context: Context, text: String, chooserTitle: String): Boolean = runCatching {

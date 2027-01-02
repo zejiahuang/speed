@@ -427,15 +427,44 @@ object SettingsBackup {
         val settings = root.optJSONObject("settings")
             ?: return ImportResult(failure = ImportResult.Failure.NOT_JSON)
 
+        // Validate the whole document before touching the store. Applying one
+        // setter at a time and skipping whichever entry happened to throw left a
+        // half-restored configuration behind; a bad value now rejects the file
+        // and leaves every current setting untouched.
+        val plain = plainJson(settings) as? Map<String, Any?>
+            ?: return ImportResult(failure = ImportResult.Failure.INVALID)
+        val invalidKey = SettingsImportRules.validate(plain)
+        if (invalidKey != null) {
+            return ImportResult(
+                failure = ImportResult.Failure.INVALID,
+                invalidKey = invalidKey,
+            )
+        }
+
         val prefs = Prefs.of(context)
+        // A rollback snapshot. The password is deliberately not in export(), so
+        // keep it separately and restore it too if a setter unexpectedly fails.
+        val before = export(context)
+        val savedPassword = prefs.upstreamProxyPassword
         var applied = 0
-        for (entry in ENTRIES) {
-            if (!settings.has(entry.key)) continue
-            // A hand-edited file can put a string where an int belongs, and
-            // `getInt` then throws. That is a malformed *document*, not a crash
-            // the settings screen should take, so a single entry that cannot be
-            // read is skipped and the rest of the file still applies.
-            if (runCatching { entry.read(settings, prefs) }.isSuccess) applied++
+        try {
+            for (entry in ENTRIES) {
+                if (!settings.has(entry.key)) continue
+                entry.read(settings, prefs)
+                applied++
+            }
+        } catch (_: Throwable) {
+            // Validation should make this unreachable, but a setter is allowed
+            // to fail. Put back everything the snapshot carries; local rule
+            // sources and the password are preserved explicitly.
+            runCatching {
+                val backup = JSONObject(before).optJSONObject("settings") ?: JSONObject()
+                for (entry in ENTRIES) {
+                    if (backup.has(entry.key)) entry.read(backup, prefs)
+                }
+                prefs.updateUpstreamProxyPassword(savedPassword)
+            }
+            return ImportResult(failure = ImportResult.Failure.INVALID)
         }
 
         // Anything in the file this build does not know is skipped, not fatal.
@@ -446,6 +475,25 @@ object SettingsBackup {
         val ignored = settings.keys().asSequence().count { it !in known }
 
         return ImportResult(applied = applied, ignored = ignored)
+    }
+
+    /**
+     * Convert org.json containers into plain Kotlin values so the preflight
+     * rules stay JVM-testable and cannot depend on Android's stub JSONObject.
+     */
+    private fun plainJson(value: Any?): Any? = when (value) {
+        null, JSONObject.NULL -> null
+        is JSONObject -> {
+            val out = LinkedHashMap<String, Any?>()
+            val keys = value.keys()
+            while (keys.hasNext()) {
+                val key = keys.next()
+                out[key] = plainJson(value.opt(key))
+            }
+            out
+        }
+        is JSONArray -> (0 until value.length()).map { plainJson(value.opt(it)) }
+        else -> value
     }
 
     /**
@@ -460,6 +508,8 @@ object SettingsBackup {
         val applied: Int = 0,
         val ignored: Int = 0,
         val failure: Failure? = null,
+        /** The offending key when [failure] is [Failure.INVALID]. */
+        val invalidKey: String? = null,
     ) {
         enum class Failure {
             /** The input was not JSON at all. */
@@ -470,6 +520,9 @@ object SettingsBackup {
 
             /** It is ours, but written by a newer build than this one. */
             TOO_NEW,
+
+            /** A known key had the wrong type, an out-of-range number, or a bad shape. */
+            INVALID,
         }
     }
 }

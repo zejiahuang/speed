@@ -81,6 +81,7 @@ class DetourVpnService : VpnService() {
     private var recoveryArmed = false
     private var recoveryEpoch = 0L
     private var lastRecoveryAt = 0L
+    private var recoveryStreak = 0
 
     /**
      * Set by [fail] so the stop that follows keeps the error on screen.
@@ -105,6 +106,10 @@ class DetourVpnService : VpnService() {
         when (intent?.action) {
             ACTION_STOP -> {
                 keepStatusOnStop = false
+                synchronized(this@DetourVpnService) {
+                    recoveryStreak = 0
+                    lastRecoveryAt = 0L
+                }
                 // Undo runs `su` and iptables. It must not block the main thread:
                 // an ANR or a force-stop before the cleanup shell finishes leaves
                 // the DNS redirect pointing at a dead responder. Finish the stop
@@ -281,8 +286,14 @@ class DetourVpnService : VpnService() {
                                 enabled = Prefs.of(this@DetourVpnService).autoRecoverNetwork,
                                 lastRestartAtMillis = lastRecoveryAt,
                                 nowMillis = now,
+                                consecutiveRestarts = recoveryStreak,
                             )
                         ) return@launch
+                        recoveryStreak = NetworkRecoveryPolicy.nextStreak(
+                            lastRestartAtMillis = lastRecoveryAt,
+                            nowMillis = now,
+                            previousRestarts = recoveryStreak,
+                        )
                         lastRecoveryAt = now
                         KernelState.log(
                             this@DetourVpnService,

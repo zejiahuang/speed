@@ -512,6 +512,11 @@ fun SettingsScreen(
                                         resources.getString(R.string.settings_import_not_ours)
                                     SettingsBackup.ImportResult.Failure.TOO_NEW ->
                                         resources.getString(R.string.settings_import_too_new)
+                                    SettingsBackup.ImportResult.Failure.INVALID ->
+                                        resources.getString(
+                                            R.string.settings_import_invalid,
+                                            result.invalidKey ?: resources.getString(R.string.common_unknown),
+                                        )
                                     null -> {
                                         // An import can change the rule source, and the
                                         // kernel keeps serving the old table until it is

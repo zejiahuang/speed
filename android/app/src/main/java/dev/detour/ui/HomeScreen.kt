@@ -1025,7 +1025,9 @@ private fun ProxyAddressCard(port: Int) {
             }
             TextButton(
                 onClick = {
-                    clipboard?.setPrimaryClip(ClipData.newPlainText("proxy", address))
+                    clipboard?.setPrimaryClip(
+                        dev.detour.core.SensitiveClipboard.newSensitivePlainText("proxy", address),
+                    )
                     copied = true
                 },
             ) {

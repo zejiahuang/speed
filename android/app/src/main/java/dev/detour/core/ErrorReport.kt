@@ -133,7 +133,7 @@ object ErrorReport {
                 Build.MODEL + " · Android " + Build.VERSION.RELEASE + " (API " + Build.VERSION.SDK_INT + ")")
             appendLine(context.getString(R.string.report_mode) + ": " + mode.name.lowercase())
             appendLine(context.getString(R.string.report_reason) + ": " + reason.name.lowercase())
-            appendLine(context.getString(R.string.report_error) + ": " + message)
+            appendLine(context.getString(R.string.report_error) + ": " + SensitiveDataRedactor.redact(message))
             appendLine()
             appendLine("--- " + context.getString(R.string.report_rules) + " ---")
             appendLine(context.getString(R.string.home_rule_source_label) + ": " + source.id)
@@ -149,14 +149,15 @@ object ErrorReport {
             if (mode == KernelState.Mode.VPN) {
                 appendLine()
                 appendLine("--- " + context.getString(R.string.report_settings) + " ---")
-                appendLine(prefs.kernelSettingsJson())
+                appendLine(SensitiveDataRedactor.redact(prefs.kernelSettingsJson()))
             }
             appendLine()
             appendLine("--- " + context.getString(R.string.report_logs) + " (" + LOG_LINES + ") ---")
             val fmt = SimpleDateFormat("HH:mm:ss.SSS", Locale.US)
             KernelState.logs.value.take(LOG_LINES).asReversed().forEach {
                 appendLine(
-                    fmt.format(Date(it.atMillis)) + " " + it.level.name + " " + it.tag + "  " + it.message,
+                    fmt.format(Date(it.atMillis)) + " " + it.level.name + " " + it.tag + "  " +
+                        SensitiveDataRedactor.redact(it.message),
                 )
             }
         }

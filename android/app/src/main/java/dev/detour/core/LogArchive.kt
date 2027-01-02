@@ -2,6 +2,7 @@ package dev.detour.core
 
 import android.content.Context
 import java.io.File
+import java.util.concurrent.atomic.AtomicLong
 
 /**
  * The on-disk log archive.
@@ -39,6 +40,14 @@ object LogArchive {
     /** How many of the newest lines survive a rewrite. */
     private const val KEEP_LINES = 20_000
 
+    /** Bytes retained after a rewrite, leaving room for the next batch of lines. */
+    private const val RETAIN_BYTES = MAX_BYTES / 2
+
+    private val dropped = AtomicLong(0)
+
+    /** Archive lines evicted by a size cap since the last [clear]. */
+    val droppedLines: Long get() = dropped.get()
+
     fun file(context: Context): File = File(context.filesDir, NAME)
 
     /**
@@ -71,18 +80,37 @@ object LogArchive {
         // tunnel: storage can be full, and the in-memory list still has the entry.
         runCatching {
             if (target.length() > MAX_BYTES) {
-                val kept = target.readLines().takeLast(KEEP_LINES)
+                val lines = target.readLines()
+                // Both caps have to hold. Counting lines alone let one very long
+                // line (or a document with few but huge lines) stay above the byte
+                // threshold forever, rewriting the same oversized file on every
+                // append. Walk from the newest line backwards and stop at whichever
+                // cap is reached first.
+                var retainedBytes = 0L
+                var keepCount = 0
+                for (index in lines.lastIndex downTo 0) {
+                    if (keepCount >= KEEP_LINES) break
+                    val lineBytes = lines[index].toByteArray(Charsets.UTF_8).size.toLong() + 1L
+                    if (keepCount > 0 && retainedBytes + lineBytes > RETAIN_BYTES) break
+                    retainedBytes += lineBytes
+                    keepCount++
+                }
+                val kept = lines.takeLast(keepCount)
+                dropped.addAndGet((lines.size - kept.size).toLong())
                 target.writeText(kept.joinToString(separator = "\n", postfix = "\n"))
             }
             target.appendText(
-                "${entry.atMillis}\t${entry.level.name}\t${entry.tag}\t${entry.message}\n",
+                "${entry.atMillis}\t${entry.level.name}\t${entry.tag}\t" +
+                    "${SensitiveDataRedactor.redact(entry.message)}\n",
             )
         }
     }
 
     /** Drop the archive. The in-memory list is [KernelState.clearLogs]'s job. */
+    @Synchronized
     fun clear(context: Context) {
         runCatching { file(context).delete() }
+        dropped.set(0)
     }
 
     /** Size in bytes, for the control surface and the dump. */
