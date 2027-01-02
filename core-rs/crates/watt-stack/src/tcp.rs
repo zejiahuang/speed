@@ -931,6 +931,13 @@ impl std::fmt::Debug for TcpRelay {
 }
 
 impl TcpRelay {
+    /// Apply an out-of-band exit probe delivered by the platform shell. The
+    /// shell performs the protected socket dial and proxy handshake; the relay
+    /// remains the single owner of circuit state and its user-visible events.
+    pub fn note_exit_probe(&mut self, index: usize, healthy: bool, now: Instant) -> bool {
+        self.egress.record_probe(index, healthy, now)
+    }
+
     /// Build the relay and configure the interface for transparent relaying.
     pub fn new(config: &StackConfig, epoch: Instant, seed: u64) -> Self {
         let listener_pool = config.listener_pool.clamp(1, 64);

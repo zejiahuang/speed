@@ -22,7 +22,7 @@ use std::ffi::CString;
 use std::os::unix::io::RawFd;
 
 use jni::objects::{GlobalRef, JByteArray, JClass, JLongArray, JObject, JString};
-use jni::sys::{jdouble, jint, jlong, jstring};
+use jni::sys::{jboolean, jdouble, jint, jlong, jstring};
 use jni::{JNIEnv, JavaVM};
 
 use crate::WattEngine;
@@ -227,6 +227,33 @@ pub extern "system" fn Java_dev_detour_core_Kernel_nativeStepForMillis(
     let result = crate::step_with_wait(engine, wait_ms.max(0) as u32) as jint;
     drop(claim);
     result
+}
+
+/// Queue a completed protected exit probe without borrowing engine internals.
+/// The native run loop applies it before its next poll. A false result means
+/// the handle is closing or the bounded optional queue is unavailable.
+#[no_mangle]
+pub extern "system" fn Java_dev_detour_core_Kernel_nativeNoteExitProbe(
+    _env: JNIEnv,
+    _class: JClass,
+    handle: jlong,
+    exit_index: jint,
+    healthy: jboolean,
+) -> jboolean {
+    if exit_index < 0 {
+        return 0;
+    }
+    let Some(claim) = (unsafe { claim_engine(handle) }) else {
+        return 0;
+    };
+    let accepted = crate::enqueue_exit_probe(
+        handle as usize,
+        exit_index as usize,
+        healthy != 0,
+        std::time::Instant::now(),
+    );
+    drop(claim);
+    u8::from(accepted)
 }
 
 #[no_mangle]

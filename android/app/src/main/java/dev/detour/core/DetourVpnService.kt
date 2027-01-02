@@ -51,6 +51,7 @@ class DetourVpnService : VpnService() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var loop: Job? = null
     private var engine: Kernel.Engine? = null
+    private var probeJob: Job? = null
     private var proxy: Kernel.Proxy? = null
     private var mitm: Kernel.Mitm? = null
 
@@ -448,6 +449,15 @@ class DetourVpnService : VpnService() {
             settings = settings,
         )
         tunnel = descriptor
+        // Active exit health belongs to this exact engine generation. The
+        // prober only posts protected proxy-handshake results; the native run
+        // loop owns circuit transitions. Cancel before freeing in teardown.
+        engine?.let { running ->
+            probeJob?.cancel()
+            probeJob = scope.launch {
+                ExitHealthProber.run(this@DetourVpnService, prefs, running)
+            }
+        }
         // Recorded only once the engine exists. `applied` means "the running
         // engine is using this", and a create that threw must not be able to
         // claim otherwise.
@@ -1071,6 +1081,8 @@ class DetourVpnService : VpnService() {
             mitm != null || rootSession != null || tunnel != null
         runBlocking { stopLoop() }
         persistHealing()
+        probeJob?.cancel()
+        probeJob = null
         engine?.close()
         engine = null
         // Cleared with the engine, so the hook's presence means "there is an

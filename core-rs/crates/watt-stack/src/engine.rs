@@ -452,6 +452,13 @@ impl<D: PacketDevice> Engine<D> {
             None => Ok(()),
         }
     }
+
+    /// Feed one completed protected probe into the upstream exit circuit
+    /// breaker. Returns true when the exit changed between usable and isolated.
+    /// The caller supplies the timestamp so scheduling stays with the runtime.
+    pub fn note_exit_probe(&mut self, index: usize, healthy: bool, now: Instant) -> bool {
+        self.tcp.note_exit_probe(index, healthy, now)
+    }
 }
 
 impl Engine<TunDevice> {

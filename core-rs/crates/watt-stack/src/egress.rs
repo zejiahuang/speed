@@ -446,6 +446,42 @@ impl EgressPool {
         recovered
     }
 
+    /// Fold one outcome of the shell's protected, out-of-band proxy probe into
+    /// the same circuit state used by real dials.
+    ///
+    /// A healthy probe is stronger than "the TCP port answered": the shell only
+    /// reports success after the SOCKS5 or HTTP CONNECT handshake completed.
+    /// It may therefore close an open circuit without waiting for a user flow.
+    /// A failed probe uses the ordinary consecutive-failure threshold and
+    /// cooldown, so one transient timeout does not take a working exit away.
+    /// Returns true when this result changed whether the exit is usable.
+    pub fn record_probe(&mut self, index: usize, healthy: bool, now: Instant) -> bool {
+        if healthy {
+            let Some(exit) = self.exits.get_mut(index) else {
+                return false;
+            };
+            let recovered = exit.state != ExitState::Closed;
+            exit.state = ExitState::Closed;
+            exit.consecutive_failures = 0;
+            exit.last_failure = None;
+            if recovered {
+                self.events.push(ExitEvent {
+                    at: now,
+                    index,
+                    label: exit.label,
+                    address: exit.config.address,
+                    kind: "closed",
+                    reason: Some("probe succeeded"),
+                    until: None,
+                });
+                self.trim_events();
+            }
+            recovered
+        } else {
+            self.record_failure(index, now, "probe failed")
+        }
+    }
+
     /// Give back a half-open trial slot when the local side could not even
     /// create the socket, or when the owning dial is cancelled before an
     /// outcome. Neither is evidence against the remote exit.
@@ -726,5 +762,39 @@ mod tests {
         assert_eq!(pool.select_for(now, 0, Some("other.example")), Some(0));
         assert_eq!(pool.select_for(now, 0, None), Some(0));
         assert!(ExitPreference::new_with_networks(1, &[], &["guess".into()]).is_none());
+    }
+
+    #[test]
+    fn probe_failures_open_the_circuit_and_a_verified_probe_recovers_it() {
+        let now = Instant::now();
+        let mut pool = EgressPool::new(Some(proxy(1)), &[proxy(2)]);
+        assert!(!pool.record_probe(0, false, now), "one failed probe is not enough");
+        assert_eq!(pool.select(now, 0), Some(0));
+        assert!(pool.record_probe(0, false, now), "repeated failed probes isolate the exit");
+        assert_eq!(pool.select(now, 0), Some(1), "real flows move to the backup");
+        let opened = pool.events().last().expect("opening event").clone();
+        assert_eq!(opened.kind, "open");
+        assert_eq!(opened.reason, Some("probe failed"));
+
+        let later = now + Duration::from_secs(1);
+        assert!(pool.record_probe(0, true, later), "a completed proxy handshake closes the circuit");
+        assert!(matches!(pool.snapshots(later)[0].state, ExitState::Closed));
+        assert_eq!(pool.snapshots(later)[0].consecutive_failures, 0);
+        assert_eq!(pool.select(later, 0), Some(0), "the primary is preferred again");
+        let recovered = pool.events().last().expect("recovery event").clone();
+        assert_eq!(recovered.kind, "closed");
+        assert_eq!(recovered.reason, Some("probe succeeded"));
+        assert!(!pool.record_probe(0, true, later), "a healthy closed exit creates no extra event");
+    }
+
+    #[test]
+    fn probe_results_for_unknown_exits_are_inert() {
+        let now = Instant::now();
+        let mut pool = EgressPool::new(Some(proxy(1)), &[]);
+        let events = pool.events().len();
+        assert!(!pool.record_probe(7, true, now));
+        assert!(!pool.record_probe(7, false, now));
+        assert_eq!(pool.events().len(), events);
+        assert_eq!(pool.select(now, 0), Some(0));
     }
 }

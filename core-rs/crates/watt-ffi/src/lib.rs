@@ -28,7 +28,7 @@
 //!   as the call returns.
 
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::ffi::{c_char, c_int, c_void, CStr, CString};
 use std::net::{IpAddr, SocketAddr, TcpListener, ToSocketAddrs};
 use std::os::unix::io::RawFd;
@@ -833,6 +833,86 @@ pub(crate) fn bounded_step_wait_ms(requested: u32) -> u32 {
     requested.clamp(MIN_STEP_WAIT_MS, MAX_STEP_WAIT_MS)
 }
 
+/// An out-of-band probe result waiting for the engine's owning run loop.
+///
+/// Platform sockets belong to the shell, but circuit state belongs to the
+/// engine. Probe results are therefore posted here without touching engine
+/// memory and folded in by `step`, on the one thread allowed to mutate it.
+#[derive(Clone, Copy)]
+struct ExitProbeUpdate {
+    engine_addr: usize,
+    index: usize,
+    healthy: bool,
+    at: Instant,
+}
+
+const MAX_PENDING_EXIT_PROBES: usize = 1024;
+
+fn pending_exit_probes() -> &'static Mutex<VecDeque<ExitProbeUpdate>> {
+    static PENDING: OnceLock<Mutex<VecDeque<ExitProbeUpdate>>> = OnceLock::new();
+    PENDING.get_or_init(|| Mutex::new(VecDeque::new()))
+}
+
+/// Post one protected proxy-probe result. Only the engine address is retained;
+/// this function never dereferences it. The bounded queue drops its oldest
+/// optional health update under pressure and never blocks the forwarding loop.
+pub(crate) fn enqueue_exit_probe(
+    engine_addr: usize,
+    index: usize,
+    healthy: bool,
+    at: Instant,
+) -> bool {
+    let Ok(mut pending) = pending_exit_probes().lock() else {
+        return false;
+    };
+    while pending.len() >= MAX_PENDING_EXIT_PROBES {
+        pending.pop_front();
+    }
+    pending.push_back(ExitProbeUpdate {
+        engine_addr,
+        index,
+        healthy,
+        at,
+    });
+    true
+}
+
+/// Move this engine's pending updates into a local buffer. Other engines keep
+/// their entries, so replacing a tunnel cannot steal another's health data.
+fn take_exit_probes(engine_addr: usize) -> Vec<ExitProbeUpdate> {
+    let Ok(mut pending) = pending_exit_probes().lock() else {
+        return Vec::new();
+    };
+    let mut mine = Vec::new();
+    let mut others = VecDeque::with_capacity(pending.len());
+    while let Some(update) = pending.pop_front() {
+        if update.engine_addr == engine_addr {
+            mine.push(update);
+        } else {
+            others.push_back(update);
+        }
+    }
+    *pending = others;
+    mine
+}
+
+/// Forget queued results when their engine is released. Pointer addresses may
+/// be reused by a later engine, so stale health must not cross that boundary.
+fn purge_exit_probes(engine_addr: usize) {
+    if let Ok(mut pending) = pending_exit_probes().lock() {
+        pending.retain(|update| update.engine_addr != engine_addr);
+    }
+}
+
+fn drain_exit_probes(engine: &mut WattEngine) {
+    let addr = engine as *mut WattEngine as usize;
+    for update in take_exit_probes(addr) {
+        engine
+            .engine
+            .note_exit_probe(update.index, update.healthy, update.at);
+    }
+}
+
 pub(crate) fn step(engine: &mut WattEngine) -> i32 {
     step_with_wait(engine, 100)
 }
@@ -847,6 +927,11 @@ pub(crate) fn step_with_wait(engine: &mut WattEngine, requested_wait_ms: u32) ->
     }
 
     let result = match catch_unwind(AssertUnwindSafe(|| {
+        // Probe outcomes are optional health hints posted by the shell. Apply
+        // them here, before the poll, on the same thread as every other
+        // circuit-state transition. No socket or engine pointer is touched by
+        // the posting thread.
+        drain_exit_probes(engine);
         engine
             .engine
             .step(Duration::from_millis(bounded_step_wait_ms(requested_wait_ms) as u64))
@@ -1716,6 +1801,9 @@ pub unsafe extern "C" fn watt_engine_free(engine: *mut WattEngine) {
         return;
     }
 
+    // No new claim can be granted once free owns the engine. Remove results
+    // that arrived before it closed the gate, before the address can be reused.
+    purge_exit_probes(engine as *mut WattEngine as usize);
     drop(Box::from_raw(engine));
 }
 

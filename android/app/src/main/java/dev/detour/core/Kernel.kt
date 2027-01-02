@@ -737,7 +737,8 @@ data class IpStats(
     private external fun nativeMitmStats(handle: Long, out: LongArray): Int
     private external fun nativeMitmStop(handle: Long)
 
-    private external fun nativeStepForMillis(handle: Long, waitMs: Int): Int
+private external fun nativeStepForMillis(handle: Long, waitMs: Int): Int
+private external fun nativeNoteExitProbe(handle: Long, index: Int, healthy: Boolean): Boolean
     private external fun nativeReplaceRules(handle: Long, rules: ByteArray): Int
     private external fun nativeStats(handle: Long, out: LongArray): Int
     private external fun nativeIpStats(handle: Long): String?
@@ -791,6 +792,17 @@ data class IpStats(
             val h = handle.get()
             if (h == 0L) return -1
             return nativeStepForMillis(h, maxWaitMs)
+        }
+
+        /**
+         * Post one completed protected exit probe. This only enqueues a health
+         * hint; the native run loop applies it before its next poll. It never
+         * dereferences the engine on the calling thread and is safe from IO.
+         */
+        fun noteExitProbe(index: Int, healthy: Boolean): Boolean {
+            val h = handle.get()
+            if (h == 0L || index < 0) return false
+            return runCatching { nativeNoteExitProbe(h, index, healthy) }.getOrDefault(false)
         }
 
         /** Swap the rule document. Returns true when the kernel accepted it. */
