@@ -26,3 +26,7 @@ rustls = { version = "0.23.46", default-features = false, features = ["ring", "s
 # library that has no platform TLS, and a resolver that cannot verify its
 # endpoint is a resolver that can be impersonated.
 webpki-roots = "1.0.11"
+# The candidate pool persists measured health across tunnel restarts. Only
+# bounded, validated snapshots are serialised; credentials never enter it.
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"

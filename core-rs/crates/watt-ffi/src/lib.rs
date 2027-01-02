@@ -682,6 +682,37 @@ pub(crate) fn apply_settings(mut config: StackConfig, json: &str) -> StackConfig
         }
     }
 
+    // Ordered failover exits. They are meaningful only together with an active
+    // primary; `EgressPool::new` enforces that even if a hand-edited document
+    // contains backups without one. Invalid entries are skipped individually so
+    // one typo does not disable a working primary or its other backups.
+    if let Some(entries) = object.get("upstream_backups").and_then(|v| v.as_array()) {
+        let mut backups = Vec::new();
+        for (index, entry) in entries.iter().take(30).enumerate() {
+            let kind = entry
+                .get("kind")
+                .and_then(|v| v.as_str())
+                .and_then(ProxyKind::parse);
+            let address = entry
+                .get("address")
+                .and_then(|v| v.as_str())
+                .and_then(|raw| raw.parse::<SocketAddr>().ok());
+            match (kind, address) {
+                (Some(kind), Some(address)) => backups.push(ProxyConfig {
+                    kind,
+                    address,
+                    username: entry.get("username").and_then(|v| v.as_str()).map(str::to_string),
+                    password: entry.get("password").and_then(|v| v.as_str()).map(str::to_string),
+                }),
+                _ => log::warn!(
+                    "watt: backup upstream exit #{} was ignored — it needs a supported kind and a literal host:port address",
+                    index + 1
+                ),
+            }
+        }
+        config.upstream_backups = backups;
+    }
+
     if let Some(url) = text("dns_upstream_url") {
         // The upstream resolver, for names the rule set does not own. As with the
         // exit above there is exactly one rule: a resolver exists when the
@@ -963,8 +994,286 @@ pub(crate) fn ip_stats_json(engine: &WattEngine) -> String {
         json.push_str(&age.as_millis().to_string());
         json.push('}');
     }
-    json.push_str("]}");
+    json.push_str("],\"healing\":{\"now_ms\":");
+    json.push_str(&engine.engine.healing_now_ms().to_string());
+    json.push_str(",\"domains\":[");
+    for (domain_index, domain) in engine.engine.healing_snapshots().into_iter().enumerate() {
+        if domain_index > 0 {
+            json.push(',');
+        }
+        json.push_str("{\"domain\":");
+        push_json_string(&mut json, &domain.domain);
+        json.push_str(",\"admission\":");
+        push_json_string(&mut json, healing_admission_label(domain.admission));
+        json.push_str(",\"admitted_at_ms\":");
+        json.push_str(&domain.admitted_at_ms.to_string());
+        json.push_str(",\"last_access_ms\":");
+        json.push_str(&domain.last_access_ms.to_string());
+        json.push_str(",\"selected\":");
+        push_optional_string(&mut json, domain.selected.map(|addr| addr.to_string()).as_deref());
+        json.push_str(",\"earliest_retry_at_ms\":");
+        push_optional_u64(&mut json, domain.earliest_retry_at_ms);
+        json.push_str(",\"lookup_in_flight\":");
+        json.push_str(if domain.lookup_in_flight { "true" } else { "false" });
+        json.push_str(",\"candidates\":[");
+        for (candidate_index, candidate) in domain.candidates.into_iter().enumerate() {
+            if candidate_index > 0 {
+                json.push(',');
+            }
+            json.push_str("{\"addr\":");
+            push_json_string(&mut json, &candidate.addr.to_string());
+            json.push_str(",\"state\":");
+            push_json_string(&mut json, healing_state_label(&candidate.state));
+            json.push_str(",\"selection\":");
+            push_json_string(&mut json, healing_selection_label(&candidate.selection));
+            json.push_str(",\"selected\":");
+            json.push_str(if candidate.selected { "true" } else { "false" });
+            json.push_str(",\"selection_rank\":");
+            push_optional_u64(
+                &mut json,
+                match candidate.selection {
+                    watt_stack::SelectionReason::Selected { rank } => Some(rank as u64),
+                    _ => None,
+                },
+            );
+            json.push_str(",\"selection_ahead\":");
+            push_optional_u64(
+                &mut json,
+                match candidate.selection {
+                    watt_stack::SelectionReason::LowerPriority { ahead } => Some(ahead as u64),
+                    _ => None,
+                },
+            );
+            json.push_str(",\"cooling_until_ms\":");
+            push_optional_u64(
+                &mut json,
+                match candidate.selection {
+                    watt_stack::SelectionReason::CoolingDown { until_ms } => Some(until_ms),
+                    _ => None,
+                },
+            );
+            json.push_str(",\"successes\":");
+            json.push_str(&candidate.successes.to_string());
+            json.push_str(",\"failures\":");
+            json.push_str(&candidate.failures.to_string());
+            json.push_str(",\"timeouts\":");
+            json.push_str(&candidate.timeouts.to_string());
+            json.push_str(",\"success_rate_ppm\":");
+            push_optional_u64(&mut json, candidate.success_rate_ppm.map(u64::from));
+            json.push_str(",\"ewma_first_byte_ms\":");
+            push_optional_u64(&mut json, candidate.ewma_first_byte_ms);
+            json.push_str(",\"last_first_byte_ms\":");
+            push_optional_u64(&mut json, candidate.last_first_byte_ms);
+            json.push_str(",\"last_verified_at_ms\":");
+            push_optional_u64(&mut json, candidate.last_verified_at_ms);
+            json.push_str(",\"last_failure_at_ms\":");
+            push_optional_u64(&mut json, candidate.last_failure_at_ms);
+            json.push_str(",\"last_failure\":");
+            push_optional_string(
+                &mut json,
+                candidate.last_failure.map(healing_failure_label),
+            );
+            json.push_str(",\"consecutive_failures\":");
+            json.push_str(&candidate.consecutive_failures.to_string());
+            json.push_str(",\"failure_counts\":[");
+            for (failure_index, failure) in candidate.failure_counts.into_iter().enumerate() {
+                if failure_index > 0 {
+                    json.push(',');
+                }
+                json.push_str("{\"kind\":");
+                push_json_string(&mut json, healing_failure_label(failure.kind));
+                json.push_str(",\"count\":");
+                json.push_str(&failure.count.to_string());
+                json.push('}');
+            }
+            json.push_str("],\"origins\":[");
+            for (origin_index, origin) in candidate.origins.into_iter().enumerate() {
+                if origin_index > 0 {
+                    json.push(',');
+                }
+                json.push_str("{\"source\":");
+                push_json_string(&mut json, &origin.source);
+                json.push_str(",\"ttl_ms\":");
+                json.push_str(&origin.ttl_ms.to_string());
+                json.push_str(",\"observed_at_ms\":");
+                json.push_str(&origin.observed_at_ms.to_string());
+                json.push_str(",\"expires_at_ms\":");
+                json.push_str(&origin.expires_at_ms.to_string());
+                json.push('}');
+            }
+            json.push_str("]}");
+        }
+        json.push_str("]}");
+    }
+    json.push_str("]},\"egress\":[");
+    for (position, exit) in engine.engine.egress_snapshots().into_iter().enumerate() {
+        if position > 0 {
+            json.push(',');
+        }
+        json.push_str("{\"index\":");
+        json.push_str(&exit.index.to_string());
+        json.push_str(",\"label\":");
+        push_json_string(&mut json, exit.label);
+        json.push_str(",\"address\":");
+        push_json_string(&mut json, &exit.address.to_string());
+        json.push_str(",\"state\":");
+        let (state, retry_in_ms) = match exit.state {
+            watt_stack::egress::ExitState::Closed => ("closed", None),
+            watt_stack::egress::ExitState::Open { until } => (
+                "open",
+                Some(until.saturating_duration_since(now).as_millis() as u64),
+            ),
+            watt_stack::egress::ExitState::HalfOpen { .. } => ("half_open", None),
+        };
+        push_json_string(&mut json, state);
+        json.push_str(",\"consecutive_failures\":");
+        json.push_str(&exit.consecutive_failures.to_string());
+        json.push_str(",\"last_failure\":");
+        push_optional_string(&mut json, exit.last_failure);
+        json.push_str(",\"retry_in_ms\":");
+        push_optional_u64(&mut json, retry_in_ms);
+        json.push('}');
+    }
+    json.push_str("],\"egress_events\":[");
+    for (position, event) in engine.engine.egress_events().iter().enumerate() {
+        if position > 0 {
+            json.push(',');
+        }
+        json.push_str("{\"age_ms\":");
+        json.push_str(&(now.saturating_duration_since(event.at).as_millis() as u64).to_string());
+        json.push_str(",\"index\":");
+        json.push_str(&event.index.to_string());
+        json.push_str(",\"label\":");
+        push_json_string(&mut json, event.label);
+        json.push_str(",\"address\":");
+        push_json_string(&mut json, &event.address.to_string());
+        json.push_str(",\"kind\":");
+        push_json_string(&mut json, event.kind);
+        json.push_str(",\"reason\":");
+        push_optional_string(&mut json, event.reason);
+        json.push_str(",\"retry_in_ms\":");
+        push_optional_u64(
+            &mut json,
+            event
+                .until
+                .map(|until| until.saturating_duration_since(now).as_millis() as u64),
+        );
+        json.push('}');
+    }
+    json.push_str("],\"connections\":[");
+    for (position, flight) in engine.engine.flight_records().iter().enumerate() {
+        if position > 0 {
+            json.push(',');
+        }
+        json.push_str("{\"id\":");
+        json.push_str(&flight.id.to_string());
+        json.push_str(",\"opened_ms\":");
+        json.push_str(&flight.opened_ms.to_string());
+        json.push_str(",\"duration_ms\":");
+        json.push_str(&flight.duration_ms.to_string());
+        json.push_str(",\"host\":");
+        push_optional_string(&mut json, flight.host.as_deref());
+        json.push_str(",\"source\":");
+        push_json_string(&mut json, &flight.source.to_string());
+        json.push_str(",\"destination\":");
+        push_json_string(&mut json, &flight.destination.to_string());
+        json.push_str(",\"reason\":");
+        push_json_string(&mut json, flight.reason);
+        json.push_str(",\"steered\":");
+        json.push_str(if flight.steered { "true" } else { "false" });
+        json.push_str(",\"candidates\":");
+        json.push_str(&flight.candidates.to_string());
+        json.push_str(",\"winner\":");
+        push_optional_string(&mut json, flight.winner.map(|a| a.to_string()).as_deref());
+        json.push_str(",\"exit_index\":");
+        push_optional_u64(&mut json, flight.exit_index.map(|i| i as u64));
+        json.push_str(",\"exit_label\":");
+        push_optional_string(&mut json, flight.exit_label);
+        json.push_str(",\"bytes_up\":");
+        json.push_str(&flight.bytes_up.to_string());
+        json.push_str(",\"bytes_down\":");
+        json.push_str(&flight.bytes_down.to_string());
+        json.push_str(",\"outcome\":");
+        push_json_string(&mut json, flight.outcome);
+        json.push_str(",\"events\":[");
+        for (index, event) in flight.events.iter().enumerate() {
+            if index > 0 {
+                json.push(',');
+            }
+            json.push_str("{\"at_ms\":");
+            json.push_str(&event.at_ms.to_string());
+            json.push_str(",\"stage\":");
+            push_json_string(&mut json, event.stage);
+            json.push_str(",\"detail\":");
+            push_json_string(&mut json, event.detail);
+            json.push_str(",\"address\":");
+            push_optional_string(&mut json, event.address.map(|a| a.to_string()).as_deref());
+            json.push_str(",\"exit_label\":");
+            push_optional_string(&mut json, event.exit_label);
+            json.push('}');
+        }
+        json.push_str("],\"events_truncated\":");
+        json.push_str(if flight.events_truncated { "true" } else { "false" });
+        json.push('}');
+    }
+    json.push_str("],\"connections_dropped\":");
+    json.push_str(&engine.engine.flight_dropped().to_string());
+    json.push('}');
     json
+}
+
+fn push_optional_u64(out: &mut String, value: Option<u64>) {
+    match value {
+        Some(number) => out.push_str(&number.to_string()),
+        None => out.push_str("null"),
+    }
+}
+
+fn push_optional_string(out: &mut String, value: Option<&str>) {
+    match value {
+        Some(text) => push_json_string(out, text),
+        None => out.push_str("null"),
+    }
+}
+
+fn healing_admission_label(reason: watt_stack::AdmissionReason) -> &'static str {
+    match reason {
+        watt_stack::AdmissionReason::RuleOwned => "rule_owned",
+        watt_stack::AdmissionReason::UserVisited => "user_visited",
+    }
+}
+
+fn healing_failure_label(kind: watt_stack::FailureKind) -> &'static str {
+    match kind {
+        watt_stack::FailureKind::Timeout => "timeout",
+        watt_stack::FailureKind::Certificate => "certificate",
+        watt_stack::FailureKind::Refused => "refused",
+        watt_stack::FailureKind::Unreachable => "unreachable",
+        watt_stack::FailureKind::Reset => "reset",
+        watt_stack::FailureKind::Other => "other",
+    }
+}
+
+fn healing_state_label(state: &watt_stack::CandidateState) -> &'static str {
+    match state {
+        watt_stack::CandidateState::Healthy => "healthy",
+        watt_stack::CandidateState::Unverified => "unverified",
+        watt_stack::CandidateState::Suspect { .. } => "suspect",
+        watt_stack::CandidateState::Quarantined { .. } => "quarantined",
+        watt_stack::CandidateState::RecoveryDue { .. } => "recovery_due",
+        watt_stack::CandidateState::Stale => "stale",
+        watt_stack::CandidateState::Probing => "probing",
+    }
+}
+
+fn healing_selection_label(reason: &watt_stack::SelectionReason) -> &'static str {
+    match reason {
+        watt_stack::SelectionReason::Selected { .. } => "selected",
+        watt_stack::SelectionReason::LowerPriority { .. } => "lower_priority",
+        watt_stack::SelectionReason::CoolingDown { .. } => "cooling_down",
+        watt_stack::SelectionReason::Stale => "stale",
+        watt_stack::SelectionReason::ProbeInFlight => "probe_in_flight",
+    }
 }
 
 /// Append `value` to `out` as a JSON string literal, escaped.
@@ -1251,6 +1560,53 @@ pub unsafe extern "C" fn watt_engine_ip_stats(engine: *mut WattEngine) -> *mut c
     let pointer = boxed.as_mut_ptr() as *mut c_char;
     std::mem::forget(boxed);
     pointer
+}
+
+/// Export bounded, credential-free address-health state for the next engine.
+/// The returned buffer is owned by the caller and released with
+/// [`watt_free_buffer`] and the byte length of the string plus its NUL.
+///
+/// # Safety
+/// `engine` must be a live pointer returned by [`watt_engine_new`].
+#[no_mangle]
+pub unsafe extern "C" fn watt_engine_export_healing(engine: *mut WattEngine) -> *mut c_char {
+    if engine.is_null() {
+        return ptr::null_mut();
+    }
+    let mut bytes = (&*engine).engine.export_healing_state().into_bytes();
+    bytes.push(0);
+    let mut boxed = bytes.into_boxed_slice();
+    let pointer = boxed.as_mut_ptr() as *mut c_char;
+    std::mem::forget(boxed);
+    pointer
+}
+
+/// Restore a snapshot into a fresh engine. `elapsed_ms` is the wall-clock time
+/// since the snapshot was saved. Returns the number of domains restored, or a
+/// negative value for null/invalid input. On error live state is untouched.
+///
+/// # Safety
+/// `engine` must be a live engine pointer and `state` a readable NUL-terminated
+/// string for the duration of this call.
+#[no_mangle]
+pub unsafe extern "C" fn watt_engine_restore_healing(
+    engine: *mut WattEngine,
+    state: *const c_char,
+    elapsed_ms: u64,
+) -> i32 {
+    if engine.is_null() || state.is_null() {
+        return -1;
+    }
+    let Ok(json) = std::ffi::CStr::from_ptr(state).to_str() else {
+        return -1;
+    };
+    match (&mut *engine).engine.restore_healing_state(json, elapsed_ms) {
+        Ok(count) => i32::try_from(count).unwrap_or(i32::MAX),
+        Err(reason) => {
+            log::warn!("healing snapshot rejected: {reason}");
+            -2
+        }
+    }
 }
 
 /// Release an engine. Passing NULL is a no-op.
@@ -2520,6 +2876,28 @@ mod tests {
         .upstream_proxy
         .expect("a missing password is not a reason to drop the exit");
         assert_eq!(half.credentials(), None);
+    }
+
+    #[test]
+    fn backup_exits_keep_order_credentials_and_skip_only_invalid_entries() {
+        let configured = apply_settings(
+            StackConfig::default(),
+            r#"{"upstream_proxy_kind":"socks5","upstream_proxy_address":"203.0.113.7:1080",
+                "upstream_backups":[
+                    {"kind":"http-connect","address":"203.0.113.8:8080","username":"u","password":"p"},
+                    {"kind":"socks5","address":"not-an-address"},
+                    {"kind":"socks4","address":"203.0.113.9:1080"},
+                    {"kind":"socks5","address":"203.0.113.10:1080"}
+                ]}"#,
+        );
+        assert_eq!(configured.upstream_backups.len(), 2);
+        assert_eq!(configured.upstream_backups[0].kind, ProxyKind::HttpConnect);
+        assert_eq!(configured.upstream_backups[0].credentials(), Some(("u", "p")));
+        assert_eq!(configured.upstream_backups[1].address, "203.0.113.10:1080".parse().unwrap());
+        assert!(configured.upstream_backups[1].credentials().is_none());
+
+        let pool = watt_stack::egress::EgressPool::new(None, &configured.upstream_backups);
+        assert!(pool.is_empty(), "backups must never enable an upstream on their own");
     }
 
     #[test]

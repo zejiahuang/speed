@@ -1052,11 +1052,122 @@ private fun AddressRow(
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
+
+                // Self-healing measurements are shown per concrete address, not
+                // per domain: the user's question here is "why this address and
+                // not that one", and only the address-level record answers it.
+                // Old kernels omit `healing` entirely; the block simply vanishes.
+                val healing = ipStats.healingFor(node.domain)
+                val candidate = healing?.candidates?.firstOrNull {
+                    it.addr.substringBeforeLast(':').trim('[', ']') == node.address
+                }
+                if (healing != null && candidate != null) {
+                    HealingCandidateDetails(candidate, healingSnapshotNow = ipStats.healing?.nowMs ?: 0L)
+                }
             }
         }
         DetourSwitch(
             checked = key !in disabled,
             onCheckedChange = { on -> onToggle(key, on) },
+        )
+    }
+}
+
+/**
+ * One address's measured history, as reported by the Rust candidate pool.
+ * Everything is optional because an unverified candidate has no samples yet;
+ * raw kernel states are kept legible instead of being guessed at.
+ */
+@Composable
+private fun HealingCandidateDetails(
+    candidate: Kernel.HealingCandidate,
+    healingSnapshotNow: Long,
+) {
+    val state = when (candidate.state) {
+        "healthy" -> stringResource(R.string.rules_healing_state_healthy)
+        "unverified" -> stringResource(R.string.rules_healing_state_unverified)
+        "suspect" -> stringResource(R.string.rules_healing_state_suspect)
+        "quarantined" -> stringResource(R.string.rules_healing_state_quarantined)
+        "recovery_due" -> stringResource(R.string.rules_healing_state_recovery_due)
+        "stale" -> stringResource(R.string.rules_healing_state_stale)
+        "probing" -> stringResource(R.string.rules_healing_state_probing)
+        else -> candidate.state
+    }
+    val reason = when (candidate.selection) {
+        "selected" -> stringResource(R.string.rules_healing_why_selected, candidate.selectionRank ?: 1)
+        "lower_priority" -> stringResource(R.string.rules_healing_why_lower, candidate.selectionAhead ?: 0)
+        "cooling_down" -> {
+            val remaining = (candidate.coolingUntilMs ?: healingSnapshotNow) - healingSnapshotNow
+            val wait = formatAge(healingSnapshotNow - remaining.coerceAtLeast(0L), healingSnapshotNow)
+            stringResource(R.string.rules_healing_why_cooling, wait)
+        }
+        "stale" -> stringResource(R.string.rules_healing_why_stale)
+        "probe_in_flight" -> stringResource(R.string.rules_healing_why_probe)
+        else -> candidate.selection
+    }
+
+    val originLabels = mutableListOf<String>()
+    for (origin in candidate.origins) {
+        originLabels += stringResource(R.string.rules_healing_origin_item, origin.source, origin.ttlMs / 1000)
+    }
+    if (originLabels.isNotEmpty()) {
+        Text(
+            stringResource(R.string.rules_healing_origins, originLabels.joinToString(" · ")),
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+    }
+
+    Text(
+        stringResource(R.string.rules_healing_state, state) + " · " + reason,
+        style = MaterialTheme.typography.labelSmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+    )
+    val rate = candidate.successRatePpm?.let { " · " + stringResource(R.string.rules_healing_rate, it / 10_000) }.orEmpty()
+    Text(
+        stringResource(
+            R.string.rules_healing_stats,
+            candidate.successes,
+            candidate.failures,
+            candidate.timeouts,
+        ) + rate,
+        style = MaterialTheme.typography.labelSmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+    )
+    val ewma = candidate.ewmaFirstByteMs
+    val last = candidate.lastFirstByteMs
+    if (ewma != null && last != null) {
+        Text(
+            stringResource(R.string.rules_healing_latency, ewma, last),
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+    }
+    val verified = candidate.lastVerifiedAtMs
+    Text(
+        if (verified != null) {
+            stringResource(R.string.rules_healing_last_ok, formatAge(verified, healingSnapshotNow))
+        } else {
+            stringResource(R.string.rules_healing_never_ok)
+        },
+        style = MaterialTheme.typography.labelSmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+    )
+    val lastFailure = candidate.lastFailure
+    if (lastFailure != null) {
+        val reason = when (lastFailure) {
+            "timeout" -> stringResource(R.string.rules_healing_failure_timeout)
+            "certificate" -> stringResource(R.string.rules_healing_failure_certificate)
+            "refused" -> stringResource(R.string.rules_healing_failure_refused)
+            "unreachable" -> stringResource(R.string.rules_healing_failure_unreachable)
+            "reset" -> stringResource(R.string.rules_healing_failure_reset)
+            "other" -> stringResource(R.string.rules_healing_failure_other)
+            else -> lastFailure
+        }
+        Text(
+            stringResource(R.string.rules_healing_last_failure, reason),
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
     }
 }

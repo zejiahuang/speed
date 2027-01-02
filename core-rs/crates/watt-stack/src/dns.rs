@@ -267,6 +267,20 @@ impl Message {
         }
         Ok(out)
     }
+
+    /// Encode a single recursive question. Used by the kernel's own encrypted
+    /// candidate discovery; client queries keep using [`Message::encode`].
+    pub fn encode_query(name: &str, qtype: u16, id: u16) -> Result<Vec<u8>, DnsError> {
+        let mut out = Vec::with_capacity(64 + name.len());
+        out.extend_from_slice(&id.to_be_bytes());
+        out.extend_from_slice(&FLAG_RD.to_be_bytes());
+        out.extend_from_slice(&1u16.to_be_bytes());
+        out.extend_from_slice(&[0u8; 6]);
+        write_name(&mut out, name)?;
+        out.extend_from_slice(&qtype.to_be_bytes());
+        out.extend_from_slice(&CLASS_IN.to_be_bytes());
+        Ok(out)
+    }
 }
 
 /// Build a response to `query`.

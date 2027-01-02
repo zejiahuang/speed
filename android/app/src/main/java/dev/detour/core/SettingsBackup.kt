@@ -320,6 +320,9 @@ object SettingsBackup {
         string("upstream_proxy_kind", { it.upstreamProxyKind }, { p, v -> p.updateUpstreamProxyKind(v) }),
         string("upstream_proxy_username", { it.upstreamProxyUsername }, { p, v -> p.updateUpstreamProxyUsername(v) }),
         bool("upstream_proxy_enabled", { it.upstreamProxyEnabled }, { p, v -> p.updateUpstreamProxyEnabled(v) }),
+        // Ordered backup exits are deliberately not exported: each row may carry
+        // its own password, and an export must never turn into a credential dump.
+        // They stay on this device and are configured from the exit settings.
         // The upstream resolver: two strings and no switch, because choosing a
         // resolver *is* turning it on — there is no boolean to carry. Both travel
         // together, and each is applied against the other half as it stands, so

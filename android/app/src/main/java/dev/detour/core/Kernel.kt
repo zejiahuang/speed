@@ -363,6 +363,56 @@ object Kernel {
         val isDecided: Boolean get() = verdict != "in_flight"
     }
 
+    /** One resolver's observation of a candidate, with its TTL in monotonic ms. */
+    data class CandidateOrigin(
+        val source: String,
+        val ttlMs: Long,
+        val observedAtMs: Long,
+        val expiresAtMs: Long,
+    )
+
+    data class CandidateFailureCount(val kind: String, val count: Long)
+
+    /**
+     * Measured health of one address. The raw kernel strings are kept so a new
+     * state is displayed as itself rather than crashing an older shell.
+     * Timestamps are monotonic milliseconds; subtract [HealingSnapshot.nowMs].
+     */
+    data class HealingCandidate(
+        val addr: String,
+        val state: String,
+        val selection: String,
+        val selected: Boolean,
+        val selectionRank: Int?,
+        val selectionAhead: Int?,
+        val coolingUntilMs: Long?,
+        val successes: Long,
+        val failures: Long,
+        val timeouts: Long,
+        val successRatePpm: Long?,
+        val ewmaFirstByteMs: Long?,
+        val lastFirstByteMs: Long?,
+        val lastVerifiedAtMs: Long?,
+        val lastFailureAtMs: Long?,
+        val lastFailure: String?,
+        val consecutiveFailures: Long,
+        val failureCounts: List<CandidateFailureCount>,
+        val origins: List<CandidateOrigin>,
+    )
+
+    data class HealingDomain(
+        val domain: String,
+        val admission: String,
+        val admittedAtMs: Long,
+        val lastAccessMs: Long,
+        val selected: String?,
+        val earliestRetryAtMs: Long?,
+        val lookupInFlight: Boolean,
+        val candidates: List<HealingCandidate>,
+    )
+
+    data class HealingSnapshot(val nowMs: Long, val domains: List<HealingDomain>)
+
     /**
      * The two read-only tables, parsed from `watt_engine_ip_stats`.
      *
@@ -370,9 +420,89 @@ object Kernel {
      * question the rules screen asks: a domain row wants "what do we know about
      * the addresses this domain resolves to". [verdictsFor] answers it.
      */
-    data class IpStats(
+    /** Circuit state of one configured upstream exit, as reported by the kernel. */
+    data class ExitHealth(
+        val index: Int,
+        val label: String,
+        val address: String,
+        val state: String,
+        val consecutiveFailures: Long,
+        val lastFailure: String?,
+        val retryInMs: Long?,
+    )
+
+    /** One bounded, credential-free exit circuit transition. */
+data class ExitEvent(
+        val ageMs: Long,
+        val index: Int,
+        val label: String,
+        val address: String,
+        val kind: String,
+        val reason: String?,
+    val retryInMs: Long?,
+)
+
+/** Mirrors the bounded ring in watt-stack's flight recorder. */
+const val MAX_FLIGHT_RECORDS = 64
+const val MAX_FLIGHT_EVENTS = 32
+
+/** One observed, payload-free transition on a connection's relative timeline. */
+data class FlightEvent(
+    val atMs: Long,
+    val stage: String,
+    val detail: String,
+    val address: String?,
+    val exitLabel: String?,
+)
+
+/** Final measured shape of one relayed TCP connection; never payload data. */
+data class ConnectionFlight(
+    val id: Long,
+    val openedMs: Long,
+    val durationMs: Long,
+    val host: String?,
+    val source: String,
+    val destination: String,
+    val reason: String,
+    val steered: Boolean,
+    val candidates: Int,
+    val winner: String?,
+    val exitIndex: Int?,
+    val exitLabel: String?,
+    val bytesUp: Long,
+    val bytesDown: Long,
+    val outcome: String,
+    val events: List<FlightEvent> = emptyList(),
+    val eventsTruncated: Boolean = false,
+)
+
+private fun parseFlightEvents(row: JSONObject): List<FlightEvent> {
+    val raw = row.optJSONArray("events") ?: return emptyList()
+    return (0 until minOf(raw.length(), MAX_FLIGHT_EVENTS)).mapNotNull { index ->
+        raw.optJSONObject(index)?.let { event ->
+            FlightEvent(
+                atMs = event.optLong("at_ms"),
+                stage = event.optString("stage"),
+                detail = event.optString("detail"),
+                address = event.optStringOrNull("address"),
+                exitLabel = event.optStringOrNull("exit_label"),
+            )
+        }
+    }
+}
+
+private fun flightEventsWereTruncated(row: JSONObject): Boolean =
+    row.optBoolean("events_truncated") ||
+        (row.optJSONArray("events")?.length() ?: 0) > MAX_FLIGHT_EVENTS
+
+data class IpStats(
         val addresses: List<AddressStat>,
         val certificates: List<CertificateVerdict>,
+        val healing: HealingSnapshot? = null,
+    val egress: List<ExitHealth> = emptyList(),
+    val egressEvents: List<ExitEvent> = emptyList(),
+    val connections: List<ConnectionFlight> = emptyList(),
+    val connectionsDropped: Long = 0,
     ) {
         /**
          * Lookup indices, built once on first use.
@@ -404,6 +534,13 @@ object Kernel {
         /** The dial history for [ip], or null when the selector has no sample. */
         fun addressStat(ip: String): AddressStat? = byIp[ip]
 
+        private val healingByDomain: Map<String, HealingDomain> by lazy {
+            healing?.domains.orEmpty().associateBy { it.domain }
+        }
+
+        /** Measured candidate health for [host], or null when it was never admitted. */
+        fun healingFor(host: String): HealingDomain? = healingByDomain[host]
+
         companion object {
             /**
              * Parse the kernel's document. Throws on malformed input; the caller
@@ -414,6 +551,72 @@ object Kernel {
                 val root = JSONObject(json)
                 val addresses = root.optJSONArray("addresses") ?: JSONArray()
                 val certificates = root.optJSONArray("certificates") ?: JSONArray()
+        val egress = root.optJSONArray("egress") ?: JSONArray()
+        val egressEvents = root.optJSONArray("egress_events") ?: JSONArray()
+        val connections = root.optJSONArray("connections") ?: JSONArray()
+                val healing = root.optJSONObject("healing")?.let { snapshot ->
+                    val domains = snapshot.optJSONArray("domains") ?: JSONArray()
+                    HealingSnapshot(
+                        nowMs = snapshot.optLong("now_ms"),
+                        domains = (0 until domains.length()).mapNotNull { domainIndex ->
+                            domains.optJSONObject(domainIndex)?.let { domain ->
+                                val candidates = domain.optJSONArray("candidates") ?: JSONArray()
+                                HealingDomain(
+                                    domain = domain.getString("domain"),
+                                    admission = domain.optString("admission"),
+                                    admittedAtMs = domain.optLong("admitted_at_ms"),
+                                    lastAccessMs = domain.optLong("last_access_ms"),
+                                    selected = domain.optStringOrNull("selected"),
+                                    earliestRetryAtMs = domain.optLongOrNull("earliest_retry_at_ms"),
+                                    lookupInFlight = domain.optBoolean("lookup_in_flight", false),
+                                    candidates = (0 until candidates.length()).mapNotNull { candidateIndex ->
+                                        candidates.optJSONObject(candidateIndex)?.let { candidate ->
+                                            val counts = candidate.optJSONArray("failure_counts") ?: JSONArray()
+                                            val origins = candidate.optJSONArray("origins") ?: JSONArray()
+                                            HealingCandidate(
+                                                addr = candidate.getString("addr"),
+                                                state = candidate.optString("state"),
+                                                selection = candidate.optString("selection"),
+                                                selected = candidate.optBoolean("selected", false),
+                                                selectionRank = candidate.optLongOrNull("selection_rank")?.toInt(),
+                                                selectionAhead = candidate.optLongOrNull("selection_ahead")?.toInt(),
+                                                coolingUntilMs = candidate.optLongOrNull("cooling_until_ms"),
+                                                successes = candidate.optLong("successes"),
+                                                failures = candidate.optLong("failures"),
+                                                timeouts = candidate.optLong("timeouts"),
+                                                successRatePpm = candidate.optLongOrNull("success_rate_ppm"),
+                                                ewmaFirstByteMs = candidate.optLongOrNull("ewma_first_byte_ms"),
+                                                lastFirstByteMs = candidate.optLongOrNull("last_first_byte_ms"),
+                                                lastVerifiedAtMs = candidate.optLongOrNull("last_verified_at_ms"),
+                                                lastFailureAtMs = candidate.optLongOrNull("last_failure_at_ms"),
+                                                lastFailure = candidate.optStringOrNull("last_failure"),
+                                                consecutiveFailures = candidate.optLong("consecutive_failures"),
+                                                failureCounts = (0 until counts.length()).mapNotNull { index ->
+                                                    counts.optJSONObject(index)?.let { row ->
+                                                        CandidateFailureCount(
+                                                            kind = row.optString("kind"),
+                                                            count = row.optLong("count"),
+                                                        )
+                                                    }
+                                                },
+                                                origins = (0 until origins.length()).mapNotNull { index ->
+                                                    origins.optJSONObject(index)?.let { row ->
+                                                        CandidateOrigin(
+                                                            source = row.optString("source"),
+                                                            ttlMs = row.optLong("ttl_ms"),
+                                                            observedAtMs = row.optLong("observed_at_ms"),
+                                                            expiresAtMs = row.optLong("expires_at_ms"),
+                                                        )
+                                                    }
+                                                },
+                                            )
+                                        }
+                                    },
+                                )
+                            }
+                        },
+                    )
+                }
                 return IpStats(
                     addresses = (0 until addresses.length()).mapNotNull { index ->
                         addresses.optJSONObject(index)?.let { row ->
@@ -441,7 +644,58 @@ object Kernel {
                             )
                         }
                     },
-                )
+                    healing = healing,
+                    egress = (0 until egress.length()).mapNotNull { index ->
+                        egress.optJSONObject(index)?.let { row ->
+                            ExitHealth(
+                                index = row.optInt("index"),
+                                label = row.optString("label"),
+                                address = row.optString("address"),
+                                state = row.optString("state"),
+                                consecutiveFailures = row.optLong("consecutive_failures"),
+                                lastFailure = row.optStringOrNull("last_failure"),
+                                retryInMs = row.optLongOrNull("retry_in_ms"),
+                            )
+                        }
+                    },
+            egressEvents = (0 until egressEvents.length()).mapNotNull { index ->
+                        egressEvents.optJSONObject(index)?.let { row ->
+                            ExitEvent(
+                                ageMs = row.optLong("age_ms"),
+                                index = row.optInt("index"),
+                                label = row.optString("label"),
+                                address = row.optString("address"),
+                                kind = row.optString("kind"),
+                                reason = row.optStringOrNull("reason"),
+                                retryInMs = row.optLongOrNull("retry_in_ms"),
+                            )
+                }
+            },
+            connections = (0 until connections.length()).mapNotNull { index ->
+                connections.optJSONObject(index)?.let { row ->
+                    ConnectionFlight(
+                        id = row.optLong("id"),
+                        openedMs = row.optLong("opened_ms"),
+                        durationMs = row.optLong("duration_ms"),
+                        host = row.optStringOrNull("host"),
+                        source = row.optString("source"),
+                        destination = row.optString("destination"),
+                        reason = row.optString("reason"),
+                        steered = row.optBoolean("steered"),
+                        candidates = row.optInt("candidates"),
+                        winner = row.optStringOrNull("winner"),
+                        exitIndex = if (row.isNull("exit_index")) null else row.optInt("exit_index"),
+                        exitLabel = row.optStringOrNull("exit_label"),
+                        bytesUp = row.optLong("bytes_up"),
+                        bytesDown = row.optLong("bytes_down"),
+                        outcome = row.optString("outcome"),
+                        events = parseFlightEvents(row),
+                        eventsTruncated = flightEventsWereTruncated(row),
+                    )
+                }
+            },
+            connectionsDropped = root.optLong("connections_dropped"),
+        )
             }
         }
     }
@@ -483,6 +737,8 @@ object Kernel {
     private external fun nativeReplaceRules(handle: Long, rules: ByteArray): Int
     private external fun nativeStats(handle: Long, out: LongArray): Int
     private external fun nativeIpStats(handle: Long): String?
+    private external fun nativeExportHealing(handle: Long): String?
+    private external fun nativeRestoreHealing(handle: Long, state: String, elapsedMs: Long): Int
     private external fun nativeUptime(handle: Long): Double
     private external fun nativeFree(handle: Long)
     private external fun nativeLastError(): String?
@@ -599,6 +855,24 @@ object Kernel {
             if (h == 0L) return null
             val json = runCatching { nativeIpStats(h) }.getOrNull() ?: return null
             return runCatching { IpStats.parse(json) }.getOrNull()
+        }
+
+        /** Bounded, credential-free address health for the next engine instance. */
+        fun exportHealingState(): String? {
+            val h = handle.get()
+            if (h == 0L) return null
+            return runCatching { nativeExportHealing(h) }.getOrNull()
+        }
+
+        /**
+         * Restore measured health into this fresh engine. Returns the number of
+         * domains accepted, or a negative value when the snapshot was rejected.
+         */
+        fun restoreHealingState(state: String, elapsedMs: Long): Int {
+            val h = handle.get()
+            if (h == 0L) return -1
+            return runCatching { nativeRestoreHealing(h, state, elapsedMs.coerceAtLeast(0)) }
+                .getOrDefault(-1)
         }
 
         override fun close() {
@@ -928,3 +1202,6 @@ private fun JSONObject.optDoubleOrNull(key: String): Double? =
  */
 private fun JSONObject.optLongOrNull(key: String): Long? =
     if (isNull(key)) null else optLong(key)
+
+private fun JSONObject.optStringOrNull(key: String): String? =
+    if (isNull(key)) null else optString(key)

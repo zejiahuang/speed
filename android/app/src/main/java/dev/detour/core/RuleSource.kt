@@ -345,32 +345,31 @@ data class RuleSource(
          *
          * The `/3` document that used to be the source is gone: its host
          * `abhuang.dpdns.org` has **no DNS records at all** (A, AAAA and CNAME are
-         * all empty), so it cannot be fetched by anything. What remains public and
-         * reproducible is Watt's built-in list: the 3.x client loads its items from
-         * a private backend, but 2.8.6 shipped them in `ProxyService.cs`. The
-         * `tools/make-watt-rules.py` script turns that list into `rules/watt.txt`,
-         * which is committed here and fetched by every install.
+         * all empty), so it cannot be fetched by anything. The
+         * `tools/make-watt-rules.py` script now reads Watt Toolkit's public anonymous
+         * accelerator feed and conservatively converts host-level, non-redirect
+         * entries into `rules/watt.txt`. A scheduled workflow refreshes that snapshot
+         * daily; every install still fetches the committed file from this repository.
          *
          * ```text
          * steamstore-a.akamaihd.net<TAB>store.steampowered.com
          * ```
          *
-         * Each `ToDomain` is replaced by the **first** CNAME in its chain — the
-         * property-specific edge hostname. The names after it (`a1737.b.akamai.net`)
-         * are the CDN's internal maps, shared by many properties and meaningless to
-         * a handshake. The first field is a **name**, and `watt-rules` reads a
-         * non-IP first field as a dial name, so the proxy gets an address that
-         * resolves from this network.
+         * The first field is a **name or public address** supplied by the official
+         * rule. `watt-rules` reads a non-IP first field as a dial name, so the proxy
+         * gets an address that resolves from this network. Redirects, path-scoped
+         * rules, incompatible proxy modes and Watt's TLS/SNI/User-Agent overrides are
+         * not copied by the converter.
          *
          * **The name is also what the origin has to be asked for.** Measured against
          * one edge address: the client's own name gave `rc=35`, the target name gave
          * `200` / 14399 bytes. That is why the kernel keeps the pairing between an
          * address and the name that produced it — see `Plan::dial_addresses`.
          *
-         * The snapshot is smaller than the old aggregation was (about 100 rules
-         * against 846): it is what Watt actually ships, not everything s302's
-         * caddyfile covered. The two hosts sources stay selectable, and stay root
-         * mode's fallbacks, because they carry literal addresses.
+         * The snapshot is a conservative projection of Watt's current rules, not
+         * everything the official client can do. The two hosts sources stay
+         * selectable, and stay root mode's fallbacks, because they carry literal
+         * addresses.
          */
         private const val WATT_URL =
             "https://gh-proxy.com/https://raw.githubusercontent.com/zejiahuang/speed/main/rules/watt.txt"

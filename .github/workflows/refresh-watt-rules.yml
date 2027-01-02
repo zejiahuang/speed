@@ -1,0 +1,78 @@
+name: 每日刷新 Watt 规则
+
+# Watt Toolkit 官方匿名接口会随上游更新加速项。这里只更新仓库内的
+# rules/watt.txt 并提交；应用仍从本仓库读取快照，不需要重新发版。
+# main 上转换器或本工作流变化时也会立即验证；手动触发用于随时复查。
+# 机器人用 GITHUB_TOKEN 提交，该推送不会再触发其他工作流，因此不会循环。
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - tools/make-watt-rules.py
+      - tools/test_make_watt_rules.py
+      - .github/workflows/refresh-watt-rules.yml
+  schedule:
+    # 18:43 UTC = 北京时间次日 02:43。避开整点和测试版发布任务。
+    - cron: "43 18 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+# 两次刷新不能同时改写同一快照；让已开始的那次完成。
+concurrency:
+  group: refresh-watt-rules
+  cancel-in-progress: false
+
+jobs:
+  refresh:
+    name: 拉取、校验并提交规则快照
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - name: 检出当前分支
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: 离线测试转换器
+        run: python3 -m unittest discover -s tools -p 'test_make_watt_rules.py' -v
+
+      - name: 获取官方规则并生成快照
+        run: python3 tools/make-watt-rules.py --output rules/watt.txt --report
+
+      # 转换器遇到上游故障、截断、HTML 或可用规则数量异常会非零退出；
+      # 这时工作流直接失败，不会用空文件或不完整响应覆盖上一版快照。
+      - name: 仅在内容变化时提交
+        id: publish
+        env:
+          BRANCH: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          changed_files="$(git status --porcelain --untracked-files=no)"
+          if [ -z "$changed_files" ]; then
+            echo "规则快照没有变化，不创建提交。"
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if [ "$changed_files" != " M rules/watt.txt" ]; then
+            echo "刷新只允许改动 rules/watt.txt，实际状态：" >&2
+            printf '%s\n' "$changed_files" >&2
+            exit 1
+          fi
+          git diff --check
+          git diff --stat -- rules/watt.txt
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git add -- rules/watt.txt
+          git commit -m 'chore(rules): refresh Watt snapshot'
+          git push origin "HEAD:refs/heads/$BRANCH"
+          echo "changed=true" >> "$GITHUB_OUTPUT"
+
+      - name: 写入运行摘要
+        run: |
+          {
+            echo "### Watt 规则刷新"
+            echo "- 规则文件：\`rules/watt.txt\`"
+            echo "- 本次是否产生新快照：\`${{ steps.publish.outputs.changed }}\`"
+            echo "- 转换器：\`tools/make-watt-rules.py\`（只转换经校验的官方响应）"
+          } >> "$GITHUB_STEP_SUMMARY"

@@ -193,6 +193,63 @@ impl<D: PacketDevice> Engine<D> {
         self.tcp.verdicts().snapshot()
     }
 
+    /// Measured address health for one domain: origins, TTLs, real-dial
+    /// success rate and latency, cooldown state and why each candidate is or is
+    /// not currently preferred. `None` means the domain was never admitted.
+    pub fn candidate_snapshot(&self, host: &str) -> Option<crate::healing::DomainSnapshot> {
+        self.tcp.candidate_snapshot(host, Instant::now())
+    }
+
+    /// Number of domains currently held by the bounded self-healing pool.
+    pub fn healing_domain_count(&self) -> usize {
+        self.tcp.healing_domains()
+    }
+
+    /// All admitted domains, for the read-only diagnostics export.
+    pub fn healing_snapshots(&self) -> Vec<crate::healing::DomainSnapshot> {
+        self.tcp.healing_snapshots(Instant::now())
+    }
+
+    /// Monotonic milliseconds used by the healing snapshots, so a reader can
+    /// compute ages without ever treating them as wall-clock timestamps.
+    pub fn healing_now_ms(&self) -> u64 {
+        self.tcp.healing_now_ms(Instant::now())
+    }
+
+    /// Current circuit state of every configured upstream exit, primary first.
+    pub fn egress_snapshots(&self) -> Vec<crate::egress::ExitSnapshot> {
+        self.tcp.egress_snapshots(Instant::now())
+    }
+
+    /// Bounded transition history explaining automatic exit failover/recovery.
+    pub fn egress_events(&self) -> &[crate::egress::ExitEvent] {
+        self.tcp.egress_events()
+    }
+
+    /// Completed TCP flights in chronological order (bounded ring).
+    pub fn flight_records(&self) -> &std::collections::VecDeque<crate::flight::FlightRecord> {
+        self.tcp.flight_records()
+    }
+
+    pub fn flight_dropped(&self) -> u64 {
+        self.tcp.flight_dropped()
+    }
+
+    /// Bounded, credential-free snapshot of measured health for the next run.
+    pub fn export_healing_state(&self) -> String {
+        self.tcp.export_healing_state(Instant::now())
+    }
+
+    /// Restore an untrusted snapshot. Call only on a fresh engine; elapsed wall
+    /// time advances TTLs and cooldown deadlines and all in-flight leases clear.
+    pub fn restore_healing_state(
+        &mut self,
+        json: &str,
+        elapsed_since_save_ms: u64,
+    ) -> Result<usize, &'static str> {
+        self.tcp.restore_healing_state(json, Instant::now(), elapsed_since_save_ms)
+    }
+
     /// Swap in a freshly downloaded rule set.
     ///
     /// Open flows are untouched: they already hold the addresses they were

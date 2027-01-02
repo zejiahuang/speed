@@ -195,7 +195,7 @@ default to the `github-hosts` hosts document; root mode remains pinned to the Wa
 | Source | Shape | Size | Used by |
 | --- | --- | --- | --- |
 | `github-hosts` — **VPN / proxy default** | hosts | fetched at runtime | VPN / proxy mode; fallback for root |
-| `Watt Toolkit` — optional / **root pin** | `<dial name> <TAB> <original domain>` | snapshot in this repository, over 100 lines | Root mode; selectable in VPN / proxy mode |
+| `Watt Toolkit` — optional / **root pin** | `<dial name or address> <TAB> <original domain>` | snapshot in this repository, 144 rules, refreshed daily | Root mode; selectable in VPN / proxy mode |
 | `HelloGitHub (GitHub520)` — optional | hosts | fetched at runtime | VPN / proxy mode; fallback for root |
 | Custom source / local file | any | whatever you import | VPN / proxy mode |
 
@@ -203,18 +203,25 @@ default to the `github-hosts` hosts document; root mode remains pinned to the Wa
 
 **Watt remains the fixed root source and can also be selected manually for VPN / proxy mode.** Its dial-name semantics suit root mode's TLS interception and re-origination, but its GitHub coverage is not a complete GitHub hosts list. Older releases defaulted to Watt; upgrading migrates that old default to `github-hosts`, while a later explicit choice of Watt is preserved. VPN rules match only known TCP / UDP domains and addresses; private DNS, DoH, ECH or QUIC paths that bypass plaintext domain observation are outside the scope of this fix.
 
-**Why the list lives in this repository.** The `/3` aggregation the app used before is gone: its host
-`abhuang.dpdns.org` has **no DNS records at all** (A, AAAA and CNAME are all empty). Watt Toolkit 3.x loads its
-items from a private backend; what remains public and reproducible is the built-in list in 2.8.6's source, so
-`tools/make-watt-rules.py` turns it into `rules/watt.txt`, which is committed here and fetched through
-gh-proxy / jsDelivr. Refreshing the list needs a push, not a release.
+**Why the list lives here and how it is refreshed.** The `/3` aggregation the app used before is gone: its host
+`abhuang.dpdns.org` has **no DNS records at all**, and the old snapshot copied from SteamTools 2.8.6's source has
+also aged. `tools/make-watt-rules.py` now reads Watt Toolkit's public anonymous endpoint
+`https://api.steampp.net/accelerator/projectgroups` and converts a validated response into `rules/watt.txt`. The
+app still fetches the committed snapshot through gh-proxy / jsDelivr, so a refresh needs no release. The
+`refresh-watt-rules.yml` GitHub Actions workflow runs the offline tests, fetches and converts once a day, and commits
+only when the snapshot changed. Changes to the converter, its tests or the workflow itself on `main` also trigger an
+immediate validation. A feed failure, non-JSON body, oversized response or suspicious drop in usable rules fails the
+run and leaves the previous snapshot in place.
 
-**The price of this list, stated up front.** Its upstream field is a **dial name**, and only root mode's MITM
-terminates TLS and rewrites the SNI to that name. VPN / proxy mode do not terminate TLS, so the client still shakes
-hands with the original domain; CDN edges accept that for most entries (normal CDN behaviour), but edges that
-require the dial name as SNI only work in root mode. **Root mode is the complete form of this list.** It is also
-what Watt actually ships — smaller than the old 846-domain aggregation, a real reduction in coverage, not an
-implementation gap.
+**This is a conservative conversion, not a copy of the Watt client.** Only `ProxyType=0` entries with whole-domain
+matches (`*.example.com` covers subdomains only) are converted, and output remains
+`<dial name or public address> <TAB> <original domain>`. Redirects, path-scoped entries, incompatible proxy types
+and upstreams that land inside another emitted rule are not forced through; earlier specific rules win over later
+broad ones. Watt's ignore-certificate-verification, fake-SNI and fake-User-Agent settings are never copied into the
+app's configuration, so some entries that work in Watt through relaxed TLS will still validate certificates here
+and may fail. When the upstream field is a **dial name**, only root mode's MITM terminates TLS and rewrites the SNI
+to it. VPN / proxy mode leave TLS intact and the client still shakes hands with the original domain. **Root mode is
+the complete form of this list, but its rule count is not a promise of every Watt feature.**
 
 **Three cautions for the optional HelloGitHub source:** its primary address is `raw.hellogithub.com`, and the mirror is only another endpoint for the same upstream document, not a replacement for maintaining it; **the server is scheduled to expire on 2026-12-31**, after which you should choose another source; and **the licence is CC BY-NC-ND 4.0** (no commercial use, no derivatives), so this project does not make it the default or merge its hosts data into this repository. The app references the document **by URL at runtime** and does not bundle its contents into the APK.
 

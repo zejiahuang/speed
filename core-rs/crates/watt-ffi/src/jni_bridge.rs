@@ -358,6 +358,44 @@ pub extern "system" fn Java_dev_detour_core_Kernel_nativeIpStats(
 }
 
 #[no_mangle]
+pub extern "system" fn Java_dev_detour_core_Kernel_nativeExportHealing(
+    env: JNIEnv,
+    _class: JClass,
+    handle: jlong,
+) -> jstring {
+    let Some(engine) = (unsafe { claim_engine(handle) }) else {
+        return std::ptr::null_mut();
+    };
+    match env.new_string(engine.engine().engine.export_healing_state()) {
+        Ok(text) => text.into_raw(),
+        Err(_) => std::ptr::null_mut(),
+    }
+}
+
+#[no_mangle]
+pub extern "system" fn Java_dev_detour_core_Kernel_nativeRestoreHealing(
+    mut env: JNIEnv,
+    _class: JClass,
+    handle: jlong,
+    state: JString,
+    elapsed_ms: jlong,
+) -> jint {
+    let Some(claim) = (unsafe { claim_engine(handle) }) else {
+        return -1;
+    };
+    let json: String = match env.get_string(&state) {
+        Ok(text) => text.into(),
+        Err(_) => return -1,
+    };
+    let elapsed = elapsed_ms.max(0) as u64;
+    let engine = unsafe { &mut *(handle as *mut WattEngine) };
+    match engine.engine.restore_healing_state(&json, elapsed) {
+        Ok(count) => i32::try_from(count).unwrap_or(i32::MAX),
+        Err(_) => -2,
+    }
+}
+
+#[no_mangle]
 pub extern "system" fn Java_dev_detour_core_Kernel_nativeFree(
     _env: JNIEnv,
     _class: JClass,

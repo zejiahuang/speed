@@ -267,6 +267,15 @@ pub struct StackConfig {
     /// proxy is configured. See `udp.rs` for why that is not papered over.
     pub upstream_proxy: Option<ProxyConfig>,
 
+    /// Ordered fallback exits for public TCP traffic.
+    ///
+    /// Only consulted when `upstream_proxy` is set. A backup is never used as
+    /// a reason to turn a direct configuration into a proxied one, and an empty
+    /// list preserves the original single-exit behaviour exactly. Each entry is
+    /// circuit-broken independently; when every configured exit is unavailable
+    /// the flow fails explicitly instead of falling back to a direct dial.
+    pub upstream_backups: Vec<ProxyConfig>,
+
     /// The resolver that answers names the rule set does not own.
     ///
     /// The lever here is the **resolver**, not the encryption. Measured: one
@@ -342,6 +351,7 @@ impl Default for StackConfig {
             overrides: Vec::new(),
             excluded_destinations: Vec::new(),
             upstream_proxy: None,
+            upstream_backups: Vec::new(),
             dns_upstream: None,
         }
     }

@@ -68,6 +68,7 @@ import dev.detour.core.BuildFlags
 import dev.detour.core.DetourVpnService
 import dev.detour.core.Kernel
 import dev.detour.core.KernelState
+import dev.detour.core.MAX_BACKUP_EXITS
 import dev.detour.core.Optimise
 import dev.detour.core.Prefs
 import dev.detour.core.PowerMode
@@ -1039,6 +1040,109 @@ fun SettingsScreen(
                         checked = prefs.upstreamProxyEnabled,
                         onChange = { prefs.updateUpstreamProxyEnabled(it) },
                     )
+                    EgressStatusCard(
+                        modifier = Modifier.padding(horizontal = spacing.lg, vertical = spacing.sm),
+                    )
+                    Text(
+                        stringResource(R.string.settings_upstream_backup_title),
+                        modifier = Modifier.padding(horizontal = spacing.lg, vertical = spacing.xs),
+                        style = MaterialTheme.typography.titleSmall,
+                    )
+                    Text(
+                        stringResource(R.string.settings_upstream_backup_hint),
+                        modifier = Modifier.padding(horizontal = spacing.lg, vertical = spacing.xs),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    prefs.upstreamBackups.forEachIndexed { index, backup ->
+                        val wrong = backup.address.isNotEmpty() && !backup.configured
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(start = spacing.lg, end = spacing.sm, top = spacing.md),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                stringResource(R.string.settings_upstream_backup_number, index + 1),
+                                modifier = Modifier.weight(1f),
+                                style = MaterialTheme.typography.titleSmall,
+                            )
+                            IconButton(onClick = { prefs.removeUpstreamBackup(index) }) {
+                                Icon(
+                                    Icons.Filled.Delete,
+                                    contentDescription = stringResource(R.string.settings_upstream_backup_remove),
+                                )
+                            }
+                        }
+                        OutlinedTextField(
+                            value = backup.address,
+                            onValueChange = { value ->
+                                prefs.updateUpstreamBackup(index) { it.copy(address = value.trim()) }
+                            },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = spacing.lg),
+                            singleLine = true,
+                            label = { Text(exitAddressLabel) },
+                            placeholder = { Text("203.0.113.8:1080") },
+                            isError = wrong,
+                            supportingText = if (wrong) {
+                                { Text(exitAddressBad) }
+                            } else {
+                                null
+                            },
+                        )
+                        DetourSegmentedRow(
+                            label = exitKindLabel,
+                            options = listOf(
+                                Prefs.PROXY_KIND_SOCKS5 to R.string.settings_upstream_proxy_kind_socks5,
+                                Prefs.PROXY_KIND_HTTP_CONNECT to R.string.settings_upstream_proxy_kind_http,
+                            ),
+                            selected = backup.kind,
+                            onSelect = { kind ->
+                                prefs.updateUpstreamBackup(index) { it.copy(kind = kind) }
+                            },
+                        )
+                        OutlinedTextField(
+                            value = backup.username,
+                            onValueChange = { value ->
+                                prefs.updateUpstreamBackup(index) { it.copy(username = value) }
+                            },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = spacing.lg),
+                            singleLine = true,
+                            label = { Text(exitUserLabel) },
+                        )
+                        OutlinedTextField(
+                            value = backup.password,
+                            onValueChange = { value ->
+                                prefs.updateUpstreamBackup(index) { it.copy(password = value) }
+                            },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(start = spacing.lg, end = spacing.lg, top = spacing.sm),
+                            singleLine = true,
+                            label = { Text(exitPassLabel) },
+                            visualTransformation = PasswordVisualTransformation(),
+                        )
+                    }
+                    if (prefs.upstreamBackups.size < MAX_BACKUP_EXITS) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { prefs.addUpstreamBackup() }
+                                .padding(horizontal = spacing.lg, vertical = spacing.md),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Icon(Icons.Filled.Add, contentDescription = null)
+                            Spacer(Modifier.width(spacing.md))
+                            Text(
+                                stringResource(R.string.settings_upstream_backup_add),
+                                style = MaterialTheme.typography.bodyLarge,
+                            )
+                        }
+                    }
                 }
             },
         )
