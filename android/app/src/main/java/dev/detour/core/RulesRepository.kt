@@ -698,7 +698,7 @@ object RulesRepository {
                 url,
             )
             try {
-                val text = fetchText(url)
+                val text = fetchText(context, url)
                 return parseDocument(context, text, builtin = source.builtin, origin = url)
             } catch (err: Throwable) {
                 failures += "$url → ${err.message}"
@@ -908,40 +908,96 @@ object RulesRepository {
     private fun toKernelDocument(hosts: String): ByteArray =
         Kernel.merge(EMPTY_DOCUMENT, hosts.toByteArray(), secondIsHosts = true)
 
-    private fun fetchText(url: String): String {
-        val connection = (URL(url).openConnection() as HttpURLConnection).apply {
-            connectTimeout = 20_000
-            readTimeout = 90_000
-            instanceFollowRedirects = true
-        }
-        return try {
-            // The status check and [looksLikeHtml] answer two different
-            // questions, and this one is not made redundant by the other. This
-            // check is "did the server say it failed" — a non-200 (the old
-            // endpoints were silently retired, so a 404 here is not hypothetical)
-            // means there is nothing to read and the fetch must stop. It does
-            // **not** catch a server that says it succeeded and then hands back a
-            // web page: that is a 200, and [looksLikeHtml] is the only gate that
-            // sees it. Nor would the entry count stop it — the measured GitCode
-            // page parses to **1 fabricated entry**, not 0, from
-            // `hm.src = "https://…"` (see [looksLikeHtml]). This check must not
-            // be weakened on the theory that the HTML check covers it — a 404
-            // body is an HTML page only by convention, and a non-200 body could
-            // be anything.
-            if (connection.responseCode != HttpURLConnection.HTTP_OK) {
-                throw java.io.IOException("HTTP ${connection.responseCode} for $url")
+    private fun fetchText(context: Context, url: String): String {
+        var current = URL(RuleFetchPolicy.next(url, url))
+        val visited = mutableSetOf<String>()
+        var redirects = 0
+        try {
+            while (true) {
+                if (!visited.add(current.toExternalForm())) {
+                    throw IOException(context.getString(R.string.err_rule_redirect_loop))
+                }
+                val connection = (current.openConnection() as HttpURLConnection).apply {
+                    connectTimeout = 20_000
+                    readTimeout = 90_000
+                    // Each hop is validated before a request is sent to it. Letting
+                    // HttpURLConnection follow redirects would make the first request
+                    // to an unrelated or cleartext host before this code could see it.
+                    instanceFollowRedirects = false
+                }
+                val code = try {
+                    connection.responseCode
+                } catch (err: Throwable) {
+                    connection.disconnect()
+                    throw err
+                }
+                if (code in 300..399 && code != HttpURLConnection.HTTP_NOT_MODIFIED) {
+                    val location = connection.getHeaderField("Location")
+                    connection.disconnect()
+                    if (redirects >= RuleFetchPolicy.MAX_REDIRECTS) {
+                        throw IOException(context.getString(R.string.err_rule_redirect_too_many))
+                    }
+                    redirects++
+                    current = URL(RuleFetchPolicy.next(current.toExternalForm(), location))
+                    continue
+                }
+                try {
+                    // The status check and [looksLikeHtml] answer two different
+                    // questions, and this one is not made redundant by the other. This
+                    // check is "did the server say it failed" — a non-200 (the old
+                    // endpoints were silently retired, so a 404 here is not hypothetical)
+                    // means there is nothing to read and the fetch must stop. It does
+                    // **not** catch a server that says it succeeded and then hands back a
+                    // web page: that is a 200, and [looksLikeHtml] is the only gate that
+                    // sees it. Nor would the entry count stop it — the measured GitCode
+                    // page parses to **1 fabricated entry**, not 0, from
+                    // `hm.src = "https://…"` (see [looksLikeHtml]). This check must not
+                    // be weakened on the theory that the HTML check covers it — a 404
+                    // body is an HTML page only by convention, and a non-200 body could
+                    // be anything.
+                    if (code != HttpURLConnection.HTTP_OK) {
+                        throw java.io.IOException("HTTP $code for $url")
+                    }
+                    // The body is decoded as UTF-8 and parsed as hosts or kernel JSON.
+                    // Refuse a clearly different representation before downloading it;
+                    // the body-shape checks in parseDocument still run afterwards because
+                    // a Content-Type header is supplied by the same server as the body.
+                    val contentType = connection.contentType
+                    if (!RuleFetchPolicy.acceptsContentType(contentType)) {
+                        throw IOException(
+                            context.getString(R.string.err_rule_content_type, contentType.orEmpty()),
+                        )
+                    }
+                    // A declared length over the cap is refused before reading a byte.
+                    // The header can lie, or be absent for a chunked response, which is
+                    // why the counting read below does not rely on it.
+                    if (connection.contentLengthLong > MAX_REMOTE_BYTES) {
+                        throw java.io.IOException(
+                            "documented ${connection.contentLengthLong} bytes for $url, limit $MAX_REMOTE_BYTES",
+                        )
+                    }
+                    return connection.inputStream.use {
+                        readAtMost(it, MAX_REMOTE_BYTES, url)
+                    }.toString(Charsets.UTF_8)
+                } finally {
+                    connection.disconnect()
+                }
             }
-            // A declared length over the cap is refused before reading a byte.
-            // The header can lie, or be absent for a chunked response, which is
-            // why the counting read below does not rely on it.
-            if (connection.contentLengthLong > MAX_REMOTE_BYTES) {
-                throw java.io.IOException(
-                    "documented ${connection.contentLengthLong} bytes for $url, limit $MAX_REMOTE_BYTES",
-                )
+        } catch (err: RuleFetchPolicy.Rejected) {
+            val message = when (err.kind) {
+                RuleFetchPolicy.Rejected.Kind.MISSING_LOCATION -> R.string.err_rule_redirect_missing
+                RuleFetchPolicy.Rejected.Kind.INSECURE -> R.string.err_rule_redirect_insecure
+                RuleFetchPolicy.Rejected.Kind.CREDENTIALS -> R.string.err_rule_redirect_credentials
+                RuleFetchPolicy.Rejected.Kind.CROSS_ORIGIN -> R.string.err_rule_redirect_cross_origin
             }
-            connection.inputStream.use { readAtMost(it, MAX_REMOTE_BYTES, url) }.toString(Charsets.UTF_8)
-        } finally {
-            connection.disconnect()
+            throw IOException(
+                if (err.kind == RuleFetchPolicy.Rejected.Kind.CROSS_ORIGIN) {
+                    context.getString(message, err.detail.orEmpty())
+                } else {
+                    context.getString(message)
+                },
+                err,
+            )
         }
     }
 

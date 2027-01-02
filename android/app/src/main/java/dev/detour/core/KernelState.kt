@@ -113,6 +113,12 @@ object KernelState {
     private val _logs = MutableStateFlow<List<LogEntry>>(emptyList())
     val logs: StateFlow<List<LogEntry>> = _logs.asStateFlow()
 
+    /** Lines evicted from the in-memory ring because [MAX_LOG_LINES] was reached. */
+    private val _droppedLogs = MutableStateFlow(0L)
+    val droppedLogs: StateFlow<Long> = _droppedLogs.asStateFlow()
+
+    private val logLock = Any()
+
     /**
      * Bounded on purpose. A tunnel moving a megabyte a second can produce log
      * lines faster than a person can read them, and an unbounded list is a memory
@@ -152,11 +158,16 @@ object KernelState {
 
     fun log(level: LogEntry.Level, tag: String, message: String) {
         val entry = LogEntry(System.currentTimeMillis(), level, tag, message)
-        _logs.update { current ->
+        synchronized(logLock) {
+            val current = _logs.value
             // Prepending rather than appending: the newest line is what someone
             // opens this screen to see, and a list that grows downward would put
             // it off the bottom.
-            (listOf(entry) + current).take(MAX_LOG_LINES)
+            val next = listOf(entry) + current
+            if (next.size > MAX_LOG_LINES) {
+                _droppedLogs.value = _droppedLogs.value + (next.size - MAX_LOG_LINES)
+            }
+            _logs.value = next.take(MAX_LOG_LINES)
         }
         // Outside the `update`: the archive writes to disk, and doing that inside
         // a state mutation would run it while a collector is waiting on the lock.
@@ -183,7 +194,10 @@ object KernelState {
     }
 
     fun clearLogs() {
-        _logs.value = emptyList()
+        synchronized(logLock) {
+            _logs.value = emptyList()
+            _droppedLogs.value = 0L
+        }
     }
 
     /** Put the state back to "off" without touching the log, which is history. */

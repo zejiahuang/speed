@@ -621,6 +621,7 @@
     <string name="settings_import_bad_json">This file is not valid JSON</string>
     <string name="settings_import_not_ours">This is not a settings file exported by this app</string>
     <string name="settings_import_too_new">This file comes from a newer version; update the app first</string>
+    <string name="settings_import_invalid">A setting in this file is invalid or out of range (%1$s); nothing was imported</string>
     <string name="settings_import_read_failed">Could not read the file: %1$s</string>
 
     <!-- About.
@@ -773,6 +774,13 @@
     <string name="err_all_candidates_failed">All %2$d addresses of the rule source \"%1$s\" failed: %3$s</string>
     <string name="err_local_file_missing">The local rule file is gone; import \"%1$s\" again</string>
     <string name="err_not_a_rule_document">The content is an HTML page, not a rule document</string>
+    <string name="err_rule_redirect_insecure">The rule source redirected to an insecure non-HTTPS connection</string>
+    <string name="err_rule_redirect_credentials">The rule source redirect carries credentials, which is not allowed</string>
+    <string name="err_rule_redirect_missing">The rule source returned a redirect without a target address</string>
+    <string name="err_rule_redirect_loop">The rule source is stuck in a redirect loop</string>
+    <string name="err_rule_redirect_too_many">The rule source redirected too many times</string>
+    <string name="err_rule_redirect_cross_origin">The rule source redirected to a different origin (%1$s), which was refused</string>
+    <string name="err_rule_content_type">The rule source returned an unsupported content type (%1$s), not a rule document</string>
     <string name="err_too_few_entries">The rule source \"%1$s\" parsed to too few entries: %2$d found, at least %3$d required</string>
     <!-- The long tail: error and status text that reaches the screen from paths
          the first pass did not cover — the update checker, the rule import, the

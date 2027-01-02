@@ -432,6 +432,7 @@ object ControlConsole {
             "archive" -> JSONObject()
                 .put("path", LogArchive.file(context).absolutePath)
                 .put("bytes", LogArchive.sizeBytes(context))
+                .put("dropped", LogArchive.droppedLines)
             "clear-archive" -> {
                 LogArchive.clear(context)
                 JSONObject().put("archive_cleared", true)
@@ -474,13 +475,15 @@ object ControlConsole {
                     RulesRepository.load(context).size
                 }.getOrDefault(0)))
                 .put("logs", KernelState.logs.value.size)
+                .put("dropped_logs", KernelState.droppedLogs.value)
                 // The archive's size, so a `dump` answers "is the archive switch
                 // doing anything" without a second command.
                 .put(
                     "archive",
                     JSONObject()
                         .put("path", LogArchive.file(context).absolutePath)
-                        .put("bytes", LogArchive.sizeBytes(context)),
+                        .put("bytes", LogArchive.sizeBytes(context))
+                        .put("dropped", LogArchive.droppedLines),
                 )
             File(context.filesDir, DUMP_NAME).writeText(snapshot.toString())
             snapshot.put("written", DUMP_NAME)

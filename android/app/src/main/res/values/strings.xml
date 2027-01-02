@@ -621,6 +621,7 @@
     <string name="settings_import_bad_json">这个文件不是有效的 JSON</string>
     <string name="settings_import_not_ours">这不是本应用导出的设置文件</string>
     <string name="settings_import_too_new">这个文件来自更新的版本，请先更新应用</string>
+    <string name="settings_import_invalid">文件中的设置项无效或超出允许范围（%1$s），未导入任何设置</string>
     <string name="settings_import_read_failed">读取文件失败：%1$s</string>
 
     <!-- About.
@@ -774,6 +775,13 @@
     <string name="err_local_file_missing">本地规则文件已丢失，请重新导入「%1$s」</string>
     <string name="err_not_a_rule_document">内容是一份 HTML 页面，不是规则文档</string>
     <string name="err_too_few_entries">规则源「%1$s」解析出的条目过少：实测 %2$d 条，至少需要 %3$d 条</string>
+    <string name="err_rule_redirect_insecure">规则源重定向到了不安全的非 HTTPS 连接</string>
+    <string name="err_rule_redirect_credentials">规则源重定向包含不允许的凭据</string>
+    <string name="err_rule_redirect_missing">规则源返回了缺少目标地址的重定向</string>
+    <string name="err_rule_redirect_loop">规则源发生重定向循环</string>
+    <string name="err_rule_redirect_too_many">规则源重定向次数过多</string>
+    <string name="err_rule_redirect_cross_origin">规则源被重定向到了其他站点（%1$s），已拒绝</string>
+    <string name="err_rule_content_type">规则源返回了不支持的内容类型（%1$s），不是规则文档</string>
     <!-- The long tail: error and status text that reaches the screen from paths
          the first pass did not cover — the update checker, the rule import, the
          root installer, the battery reminder, and the default group name. -->
