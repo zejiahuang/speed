@@ -276,6 +276,12 @@ pub struct StackConfig {
     /// the flow fails explicitly instead of falling back to a direct dial.
     pub upstream_backups: Vec<ProxyConfig>,
 
+    /// Per-domain preferences over the configured exit pool. These never add
+    /// exits: an index must refer to the primary or one of `upstream_backups`.
+    /// The first matching preference is tried first, with normal failover if
+    /// that exit is cooling down. Empty by default, preserving ordered failover.
+    pub egress_preferences: Vec<crate::egress::ExitPreference>,
+
     /// The resolver that answers names the rule set does not own.
     ///
     /// The lever here is the **resolver**, not the encryption. Measured: one
@@ -362,6 +368,7 @@ impl Default for StackConfig {
             excluded_destinations: Vec::new(),
             upstream_proxy: None,
             upstream_backups: Vec::new(),
+            egress_preferences: Vec::new(),
             dns_upstream: None,
             strict_tunnel: false,
         }

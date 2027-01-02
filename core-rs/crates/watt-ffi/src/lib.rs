@@ -718,6 +718,42 @@ pub(crate) fn apply_settings(mut config: StackConfig, json: &str) -> StackConfig
         config.upstream_backups = backups;
     }
 
+    // Per-domain exit preferences refer to the pool built above: index 0 is
+    // the primary and index n is the n-th configured backup. Entries outside
+    // that pool, without a supported domain, or beyond the fixed budget are
+    // ignored. An empty result is exactly the old ordered-failover behaviour.
+    if let Some(entries) = object.get("egress_preferences").and_then(|v| v.as_array()) {
+        let mut preferences = Vec::new();
+        for (index, entry) in entries
+            .iter()
+            .take(watt_stack::egress::MAX_EGRESS_PREFERENCES)
+            .enumerate()
+        {
+            let exit = entry
+                .get("exit")
+                .and_then(|v| v.as_u64())
+                .and_then(|value| usize::try_from(value).ok());
+            let domains: Vec<String> = entry
+                .get("domains")
+                .and_then(|v| v.as_array())
+                .map(|values| {
+                    values
+                        .iter()
+                        .filter_map(|value| value.as_str().map(str::to_string))
+                        .collect()
+                })
+                .unwrap_or_default();
+            match exit.and_then(|exit| watt_stack::egress::ExitPreference::new(exit, &domains)) {
+                Some(preference) => preferences.push(preference),
+                None => log::warn!(
+                    "watt: egress preference #{} was ignored — it needs an exit index below 32 and at least one valid domain suffix",
+                    index + 1
+                ),
+            }
+        }
+        config.egress_preferences = preferences;
+    }
+
     if let Some(url) = text("dns_upstream_url") {
         // The upstream resolver, for names the rule set does not own. As with the
         // exit above there is exactly one rule: a resolver exists when the
@@ -2907,6 +2943,36 @@ mod tests {
 
         let pool = watt_stack::egress::EgressPool::new(None, &configured.upstream_backups);
         assert!(pool.is_empty(), "backups must never enable an upstream on their own");
+    }
+
+    #[test]
+    fn egress_preferences_are_bounded_normalised_and_never_create_exits() {
+        let configured = apply_settings(
+            StackConfig::default(),
+            r#"{"upstream_proxy_kind":"socks5","upstream_proxy_address":"203.0.113.7:1080",
+                "upstream_backups":[{"kind":"http-connect","address":"203.0.113.8:8080"}],
+                "egress_preferences":[
+                    {"exit":1,"domains":["*.Corp.Example.","not a domain"]},
+                    {"exit":0,"domains":["media.example","media.example"]},
+                    {"exit":99,"domains":["ignored.example"]},
+                    {"exit":1,"domains":[]},
+                    "not-an-object"
+                ]}"#,
+        );
+        assert_eq!(configured.egress_preferences.len(), 2);
+        assert_eq!(configured.egress_preferences[0].exit, 1);
+        assert_eq!(configured.egress_preferences[0].domains, vec!["corp.example".to_string()]);
+        assert_eq!(configured.egress_preferences[1].domains, vec!["media.example".to_string()]);
+        let pool = watt_stack::egress::EgressPool::new_with_preferences(
+            configured.upstream_proxy.clone(),
+            &configured.upstream_backups,
+            &configured.egress_preferences,
+        );
+        let now = std::time::Instant::now();
+        let mut pool = pool;
+        assert_eq!(pool.select_for(now, 0, Some("api.corp.example")), Some(1));
+        assert_eq!(pool.select_for(now, 0, Some("img.media.example")), Some(0));
+        assert_eq!(pool.len(), 2, "preferences must not add exits");
     }
 
     #[test]

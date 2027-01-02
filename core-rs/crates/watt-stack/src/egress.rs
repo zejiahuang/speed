@@ -26,6 +26,93 @@ pub const EXIT_FAILURE_THRESHOLD: u32 = 2;
 pub const EXIT_COOLDOWN: Duration = Duration::from_secs(30);
 /// Bound on the explanation log kept in memory. Old entries are dropped first.
 const MAX_EVENTS: usize = 64;
+/// Bounds applied to preferences arriving from the settings document.
+pub const MAX_EGRESS_PREFERENCES: usize = 32;
+pub const MAX_PREFERENCE_DOMAINS: usize = 64;
+
+/// A user-visible routing preference: flows whose observed name belongs to one
+/// of `domains` should prefer exit `exit` (an index into the configured pool).
+///
+/// A preference is a priority, not a forced path. If the preferred exit has
+/// failed, ordinary failover still carries the flow through another configured
+/// exit; if every exit is unavailable the flow still fails closed. This keeps
+/// preferences from turning a healthy backup into an outage.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ExitPreference {
+    pub exit: usize,
+    /// Normalised, lower-case domain suffixes. A plain `example.com` also
+    /// covers its subdomains; a leading `*.` is accepted as the same spelling.
+    pub domains: Vec<String>,
+}
+
+impl ExitPreference {
+    /// Validate and normalise one preference. Invalid domains are skipped
+    /// individually; a preference with no usable domain is discarded.
+    pub fn new(exit: usize, domains: &[String]) -> Option<Self> {
+        if exit >= 32 {
+            return None;
+        }
+        let mut normalized = Vec::new();
+        for raw in domains.iter().take(MAX_PREFERENCE_DOMAINS) {
+            if let Some(domain) = normalize_preference_domain(raw) {
+                if !normalized.contains(&domain) {
+                    normalized.push(domain);
+                }
+            }
+        }
+        if normalized.is_empty() {
+            return None;
+        }
+        Some(Self {
+            exit,
+            domains: normalized,
+        })
+    }
+
+    /// True for the domain itself and every subdomain beneath it. Matching is
+    /// label-aligned, so `badexample.com` never matches `example.com`.
+    pub fn matches(&self, host: &str) -> bool {
+        let Some(host) = normalize_host(host) else {
+            return false;
+        };
+        self.domains.iter().any(|domain| {
+            host == *domain
+                || (host.len() > domain.len()
+                    && host.ends_with(domain.as_str())
+                    && host.as_bytes()[host.len() - domain.len() - 1] == b'.')
+        })
+    }
+}
+
+fn normalize_host(raw: &str) -> Option<String> {
+    let host = raw.trim().trim_end_matches('.').to_ascii_lowercase();
+    if host.is_empty() || host.len() > 253 || host.chars().any(char::is_whitespace) {
+        return None;
+    }
+    Some(host)
+}
+
+/// Accept a domain name (not a URL, address, or arbitrary glob). The only
+/// wildcard accepted is the conventional leading `*.`.
+fn normalize_preference_domain(raw: &str) -> Option<String> {
+    let lowered = raw.trim().trim_end_matches('.').to_ascii_lowercase();
+    let domain = lowered.strip_prefix("*.").unwrap_or(&lowered);
+    if domain.is_empty() || domain.len() > 253 || !domain.contains('.') {
+        return None;
+    }
+    if domain.split('.').any(|label| {
+        label.is_empty()
+            || label.len() > 63
+            || label.starts_with('-')
+            || label.ends_with('-')
+            || !label
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_')
+    }) {
+        return None;
+    }
+    Some(domain.to_string())
+}
 
 /// The circuit state of one configured exit.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -75,6 +162,7 @@ struct Exit {
 #[derive(Debug)]
 pub struct EgressPool {
     exits: Vec<Exit>,
+    preferences: Vec<ExitPreference>,
     next_trial: u64,
     events: Vec<ExitEvent>,
 }
@@ -84,6 +172,17 @@ impl EgressPool {
     /// list. No background probing is started here: a probe would itself be an
     /// upstream connection and must obey the same lifecycle and budgets.
     pub fn new(primary: Option<ProxyConfig>, backups: &[ProxyConfig]) -> Self {
+        Self::new_with_preferences(primary, backups, &[])
+    }
+
+    /// Build the pool and attach validated per-domain exit preferences.
+    /// Preferences pointing outside the configured pool are ignored rather
+    /// than creating an exit that does not exist.
+    pub fn new_with_preferences(
+        primary: Option<ProxyConfig>,
+        backups: &[ProxyConfig],
+        preferences: &[ExitPreference],
+    ) -> Self {
         let mut exits = Vec::new();
         if let Some(config) = primary {
             exits.push(Exit {
@@ -109,8 +208,16 @@ impl EgressPool {
                 });
             }
         }
+        let exit_count = exits.len();
+        let preferences = preferences
+            .iter()
+            .take(MAX_EGRESS_PREFERENCES)
+            .filter(|preference| preference.exit < exit_count && !preference.domains.is_empty())
+            .cloned()
+            .collect();
         Self {
             exits,
+            preferences,
             next_trial: 1,
             events: Vec::new(),
         }
@@ -137,10 +244,24 @@ impl EgressPool {
         self.exits.get(index).map(|exit| exit.label)
     }
 
-    /// Pick the first usable exit, skipping bits in `excluded` (the exits that
-    /// already failed this flow). Closed exits always beat a half-open probe.
-    /// An expired cooldown allows exactly one probe at a time.
+    /// Pick the first usable exit in configuration order. Equivalent to
+    /// [`Self::select_for`] with no observed hostname.
     pub fn select(&mut self, now: Instant, excluded: u32) -> Option<usize> {
+        self.select_for(now, excluded, None)
+    }
+
+    /// Pick an exit for a flow whose destination name may be known. Preferences
+    /// whose suffix matches `host` are tried first in configuration order. A
+    /// preferred closed exit wins; an expired preferred circuit gets its one
+    /// low-priority recovery trial even while a fallback is healthy, so a
+    /// recovered preferred path can take new flows again. Existing flows are
+    /// never moved. Non-matching flows retain the original ordered failover.
+    pub fn select_for(
+        &mut self,
+        now: Instant,
+        excluded: u32,
+        host: Option<&str>,
+    ) -> Option<usize> {
         for index in 0..self.exits.len() {
             let exit = &mut self.exits[index];
             if let ExitState::Open { until } = exit.state {
@@ -158,10 +279,31 @@ impl EgressPool {
                 }
             }
         }
+        let preferred: Vec<usize> = self
+            .preferences
+            .iter()
+            .filter(|preference| {
+                host.is_some_and(|name| preference.matches(name))
+                    && excluded & (1u32 << preference.exit) == 0
+            })
+            .map(|preference| preference.exit)
+            .collect();
+        // A preferred healthy path is the normal case. If it is cooling down
+        // and its cooldown has elapsed, give its single recovery trial priority
+        // over a healthy fallback; otherwise the preferred path could stay
+        // isolated forever while the fallback silently carried everything.
+        for &index in &preferred {
+            match self.exits[index].state {
+                ExitState::Closed => return Some(index),
+                ExitState::HalfOpen { trial: None } => return self.claim_trial(index),
+                ExitState::Open { .. } | ExitState::HalfOpen { trial: Some(_) } => {}
+            }
+        }
         let closed = (0..self.exits.len())
             .find(|&index| {
                 excluded & (1u32 << index) == 0
                     && self.exits[index].state == ExitState::Closed
+                    && !preferred.contains(&index)
             });
         if closed.is_some() {
             self.trim_events();
@@ -173,7 +315,18 @@ impl EgressPool {
                     self.exits[index].state,
                     ExitState::HalfOpen { trial: None }
                 )
+                && !preferred.contains(&index)
         })?;
+        self.claim_trial(trial)
+    }
+
+    fn claim_trial(&mut self, trial: usize) -> Option<usize> {
+        if !matches!(
+            self.exits.get(trial).map(|exit| exit.state),
+            Some(ExitState::HalfOpen { trial: None })
+        ) {
+            return None;
+        }
         let token = self.next_trial;
         self.next_trial = self.next_trial.wrapping_add(1).max(1);
         self.exits[trial].state = ExitState::HalfOpen {
@@ -364,5 +517,83 @@ mod tests {
         let mut pool = EgressPool::new(None, &[proxy(2)]);
         assert!(pool.is_empty());
         assert_eq!(pool.select(now, 0), None);
+    }
+
+    #[test]
+    fn domain_preferences_normalise_and_match_on_label_boundaries() {
+        let pref = ExitPreference::new(
+            1,
+            &[
+                "  *.Corp.Example. ".into(),
+                "bad domain".into(),
+                "http://not-a-domain".into(),
+                "*.onlywild".into(),
+                "corp.example".into(),
+            ],
+        )
+        .expect("one valid domain survives");
+        assert_eq!(pref.domains, vec!["corp.example".to_string()]);
+        assert!(pref.matches("CORP.EXAMPLE."));
+        assert!(pref.matches("api.corp.example"));
+        assert!(!pref.matches("evilcorp.example"));
+        assert!(!pref.matches("corp.example.evil"));
+        assert!(!pref.matches(""));
+        assert!(ExitPreference::new(1, &["not-a-domain".into()]).is_none());
+        assert!(ExitPreference::new(32, &["example.com".into()]).is_none());
+    }
+
+    #[test]
+    fn matching_domain_prefers_its_backup_while_other_names_keep_the_primary() {
+        let now = Instant::now();
+        let prefs = vec![ExitPreference::new(1, &["corp.example".into()]).unwrap()];
+        let mut pool =
+            EgressPool::new_with_preferences(Some(proxy(1)), &[proxy(2)], &prefs);
+        assert_eq!(pool.select_for(now, 0, Some("mail.corp.example")), Some(1));
+        assert_eq!(pool.select_for(now, 0, Some("www.example.com")), Some(0));
+        assert_eq!(pool.select_for(now, 0, None), Some(0));
+        // Excluding the preferred exit on one flow still leaves the primary
+        // available as that flow's failover; it does not alter other flows.
+        assert_eq!(pool.select_for(now, 1 << 1, Some("mail.corp.example")), Some(0));
+        assert_eq!(pool.select_for(now, 0, Some("mail.corp.example")), Some(1));
+    }
+
+    #[test]
+    fn failed_preferred_exit_fails_over_then_gets_the_recovery_trial_first() {
+        let now = Instant::now();
+        let prefs = vec![ExitPreference::new(1, &["corp.example".into()]).unwrap()];
+        let mut pool =
+            EgressPool::new_with_preferences(Some(proxy(1)), &[proxy(2)], &prefs);
+        assert_eq!(pool.select_for(now, 0, Some("intranet.corp.example")), Some(1));
+        assert!(!pool.record_failure(1, now, "timeout"));
+        assert!(pool.record_failure(1, now, "timeout"));
+        // Preferred is cooling down: ordinary failover keeps the protected
+        // destination reachable through the healthy primary.
+        assert_eq!(pool.select_for(now, 0, Some("intranet.corp.example")), Some(0));
+        let later = now + EXIT_COOLDOWN;
+        // Recovery is probed before the fallback, otherwise a healthy fallback
+        // would prevent the preferred path from ever being re-tested.
+        assert_eq!(pool.select_for(later, 0, Some("intranet.corp.example")), Some(1));
+        assert_eq!(pool.select_for(later, 0, Some("intranet.corp.example")), Some(0));
+        assert!(pool.record_success(1, later));
+        assert_eq!(pool.select_for(later, 0, Some("intranet.corp.example")), Some(1));
+        assert_eq!(pool.select_for(later, 0, Some("other.example")), Some(0));
+    }
+
+    #[test]
+    fn preferences_cannot_invent_an_exit_or_survive_without_a_primary() {
+        let now = Instant::now();
+        let prefs = vec![
+            ExitPreference::new(0, &["example.com".into()]).unwrap(),
+            ExitPreference::new(7, &["example.org".into()]).unwrap(),
+        ];
+        let mut pool =
+            EgressPool::new_with_preferences(Some(proxy(1)), &[], &prefs);
+        assert_eq!(pool.len(), 1);
+        assert_eq!(pool.preferences.len(), 1);
+        assert_eq!(pool.select_for(now, 0, Some("example.com")), Some(0));
+        let mut orphan =
+            EgressPool::new_with_preferences(None, &[proxy(2)], &prefs);
+        assert!(orphan.is_empty());
+        assert_eq!(orphan.select_for(now, 0, Some("example.com")), None);
     }
 }

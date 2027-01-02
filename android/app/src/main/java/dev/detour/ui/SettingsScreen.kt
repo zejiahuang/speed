@@ -66,11 +66,14 @@ import dev.detour.R
 import dev.detour.control.ControlConsole
 import dev.detour.core.BuildFlags
 import dev.detour.core.DetourVpnService
+import dev.detour.core.EgressPreferenceRules
 import dev.detour.core.Kernel
 import dev.detour.core.KernelState
 import dev.detour.core.MAX_BACKUP_EXITS
+import dev.detour.core.MAX_EGRESS_PREFERENCES
 import dev.detour.core.Optimise
 import dev.detour.core.Prefs
+import dev.detour.core.PRIMARY_EXIT_ID
 import dev.detour.core.PowerMode
 import dev.detour.core.PowerStore
 import dev.detour.core.RuleSource
@@ -1138,6 +1141,112 @@ fun SettingsScreen(
                                 stringResource(R.string.settings_upstream_backup_add),
                                 style = MaterialTheme.typography.bodyLarge,
                             )
+                        }
+                    }
+                    val usableExitIds = prefs.upstreamBackups.filter { it.configured }.map { it.id }
+                    if (usableExitIds.isNotEmpty()) {
+                        Text(
+                            stringResource(R.string.settings_egress_pref_title),
+                            modifier = Modifier.padding(horizontal = spacing.lg, vertical = spacing.xs),
+                            style = MaterialTheme.typography.titleSmall,
+                        )
+                        Text(
+                            stringResource(R.string.settings_egress_pref_hint),
+                            modifier = Modifier.padding(horizontal = spacing.lg, vertical = spacing.xs),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        prefs.egressPreferences.forEachIndexed { index, preference ->
+                            val backupPosition = usableExitIds.indexOf(preference.exitId)
+                            val targetLabel = when {
+                                preference.exitId == PRIMARY_EXIT_ID ->
+                                    stringResource(R.string.settings_egress_pref_target_primary)
+                                backupPosition >= 0 -> stringResource(
+                                    R.string.settings_egress_pref_target_backup,
+                                    backupPosition + 1,
+                                )
+                                else -> stringResource(R.string.settings_egress_pref_target_missing)
+                            }
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(start = spacing.lg, end = spacing.sm, top = spacing.md),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text(
+                                    stringResource(R.string.settings_egress_pref_number, index + 1),
+                                    modifier = Modifier.weight(1f),
+                                    style = MaterialTheme.typography.titleSmall,
+                                )
+                                IconButton(onClick = { prefs.removeEgressPreference(index) }) {
+                                    Icon(
+                                        Icons.Filled.Delete,
+                                        contentDescription = stringResource(R.string.settings_egress_pref_remove),
+                                    )
+                                }
+                            }
+                            // Tap to cycle primary -> backup 1..n. A missing target is
+                            // never silently mapped to whichever backup now occupies
+                            // its old position; it shows unavailable until reselected.
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable { prefs.cycleEgressPreferenceExit(index) }
+                                    .padding(horizontal = spacing.lg, vertical = spacing.sm),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text(
+                                    stringResource(R.string.settings_egress_pref_target, targetLabel),
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = if (backupPosition >= 0 || preference.exitId == PRIMARY_EXIT_ID) {
+                                        MaterialTheme.colorScheme.onSurface
+                                    } else {
+                                        MaterialTheme.colorScheme.error
+                                    },
+                                )
+                            }
+                            val domains = EgressPreferenceRules.domains(preference.domainsText)
+                            val invalidDomains = preference.domainsText.isNotBlank() && domains.isEmpty()
+                            OutlinedTextField(
+                                value = preference.domainsText,
+                                onValueChange = { value ->
+                                    prefs.updateEgressPreference(index) { it.copy(domainsText = value) }
+                                },
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = spacing.lg),
+                                label = { Text(stringResource(R.string.settings_egress_pref_domains)) },
+                                placeholder = {
+                                    Text(stringResource(R.string.settings_egress_pref_domains_placeholder))
+                                },
+                                isError = invalidDomains,
+                                supportingText = {
+                                    Text(
+                                        if (invalidDomains) {
+                                            stringResource(R.string.settings_egress_pref_domains_invalid)
+                                        } else {
+                                            stringResource(R.string.settings_egress_pref_domains_hint)
+                                        },
+                                    )
+                                },
+                                maxLines = 3,
+                            )
+                        }
+                        if (prefs.egressPreferences.size < MAX_EGRESS_PREFERENCES) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable { prefs.addEgressPreference() }
+                                    .padding(horizontal = spacing.lg, vertical = spacing.md),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Icon(Icons.Filled.Add, contentDescription = null)
+                                Spacer(Modifier.width(spacing.md))
+                                Text(
+                                    stringResource(R.string.settings_egress_pref_add),
+                                    style = MaterialTheme.typography.bodyLarge,
+                                )
+                            }
                         }
                     }
                 }

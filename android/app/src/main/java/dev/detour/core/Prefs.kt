@@ -680,6 +680,17 @@ class Prefs internal constructor(private val store: SharedPreferences) {
         private set
 
     /**
+     * Per-domain preferences over the primary and configured backups. A
+     * preference is only sent while its target is usable and the upstream is
+     * active. Missing targets are ignored by the kernel, never retargeted to a
+     * different exit by position.
+     */
+    var egressPreferences by mutableStateOf(
+        EgressPreferenceCodec.decode(store.getString(KEY_EGRESS_PREFERENCES, null)),
+    )
+        private set
+
+    /**
      * Whether the endpoint as typed is one the kernel can dial.
      *
      * The gate for the enable switch, and the reason the switch can be trusted:
@@ -945,6 +956,26 @@ class Prefs internal constructor(private val store: SharedPreferences) {
                     append('}')
                 }
                 append(']')
+                val usableIds = usableBackups.map { it.id }
+                val preferences = egressPreferences.mapNotNull { preference ->
+                    val exit = EgressPreferenceRules.exitIndex(preference.exitId, usableIds)
+                        ?: return@mapNotNull null
+                    val domains = EgressPreferenceRules.domains(preference.domainsText)
+                    if (domains.isEmpty()) null else exit to domains
+                }
+                if (preferences.isNotEmpty()) {
+                    append(",\"egress_preferences\":[")
+                    preferences.forEachIndexed { index, (exit, domains) ->
+                        if (index > 0) append(',')
+                        append("{\"exit\":").append(exit).append(",\"domains\":[")
+                        domains.forEachIndexed { at, domain ->
+                            if (at > 0) append(',')
+                            append(JSONObject.quote(domain))
+                        }
+                        append("]}")
+                    }
+                    append(']')
+                }
             }
         }
         // The upstream resolver, and **only while one is in use** — the same rule
@@ -1462,12 +1493,51 @@ class Prefs internal constructor(private val store: SharedPreferences) {
 
     fun removeUpstreamBackup(index: Int) {
         if (index !in upstreamBackups.indices) return
+        val removedId = upstreamBackups[index].id
         upstreamBackups = upstreamBackups.filterIndexed { at, _ -> at != index }
         persistUpstreamBackups()
+        if (egressPreferences.any { it.exitId == removedId }) {
+            egressPreferences = egressPreferences.filterNot { it.exitId == removedId }
+            persistEgressPreferences()
+        }
     }
 
     private fun persistUpstreamBackups() {
         edit { putString(KEY_UPSTREAM_BACKUPS, BackupExitCodec.encode(upstreamBackups)) }
+    }
+
+    fun addEgressPreference() {
+        if (egressPreferences.size >= MAX_EGRESS_PREFERENCES) return
+        val backup = upstreamBackups.firstOrNull { it.configured }?.id ?: PRIMARY_EXIT_ID
+        egressPreferences = egressPreferences + EgressPreference(exitId = backup)
+        persistEgressPreferences()
+    }
+
+    fun updateEgressPreference(index: Int, update: (EgressPreference) -> EgressPreference) {
+        if (index !in egressPreferences.indices) return
+        val next = egressPreferences.toMutableList()
+        next[index] = update(next[index])
+        egressPreferences = next
+        persistEgressPreferences()
+    }
+
+    fun removeEgressPreference(index: Int) {
+        if (index !in egressPreferences.indices) return
+        egressPreferences = egressPreferences.filterIndexed { at, _ -> at != index }
+        persistEgressPreferences()
+    }
+
+    /** Cycle through targets that currently exist, in primary/backup order. */
+    fun cycleEgressPreferenceExit(index: Int) {
+        if (index !in egressPreferences.indices) return
+        val usable = listOf(PRIMARY_EXIT_ID) + upstreamBackups.filter { it.configured }.map { it.id }
+        val current = usable.indexOf(egressPreferences[index].exitId)
+        val next = usable[(current + 1).mod(usable.size)]
+        updateEgressPreference(index) { it.copy(exitId = next) }
+    }
+
+    private fun persistEgressPreferences() {
+        edit { putString(KEY_EGRESS_PREFERENCES, EgressPreferenceCodec.encode(egressPreferences)) }
     }
 
     /**
@@ -1720,8 +1790,9 @@ class Prefs internal constructor(private val store: SharedPreferences) {
         private const val KEY_UPSTREAM_PROXY_USERNAME = "upstream_proxy_username"
         private const val KEY_UPSTREAM_PROXY_PASSWORD = "upstream_proxy_password"
         private const val KEY_UPSTREAM_PROXY_ENABLED = "upstream_proxy_enabled"
-        private const val KEY_UPSTREAM_BACKUPS = "upstream_backups"
-        private const val KEY_STRICT_TUNNEL = "strict_tunnel"
+    private const val KEY_UPSTREAM_BACKUPS = "upstream_backups"
+    private const val KEY_EGRESS_PREFERENCES = "egress_preferences"
+    private const val KEY_STRICT_TUNNEL = "strict_tunnel"
 
         // The upstream resolver. Two keys and no switch: choosing a resolver is
         // turning it on, which is the whole difference from the exit above.

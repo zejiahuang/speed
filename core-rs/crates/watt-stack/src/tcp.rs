@@ -959,7 +959,11 @@ impl TcpRelay {
 
         let verdicts = Verdicts::new();
         let certificate_check = config.certificate_check;
-        let egress = EgressPool::new(config.upstream_proxy.clone(), &config.upstream_backups);
+        let egress = EgressPool::new_with_preferences(
+            config.upstream_proxy.clone(),
+            &config.upstream_backups,
+            &config.egress_preferences,
+        );
         let mut device = QueueDevice::new(config.mtu);
         let mut iface_config = IfaceConfig::new(HardwareAddress::Ip);
         iface_config.random_seed = seed;
@@ -2181,12 +2185,12 @@ impl TcpRelay {
             return;
         }
         let exit = if needs_exit && !self.egress.is_empty() {
-            let excluded = self
+            let (excluded, host) = self
                 .flows
                 .get(&handle)
-                .map(|flow| flow.failed_exits)
-                .unwrap_or(u32::MAX);
-            match self.egress.select(now, excluded) {
+                .map(|flow| (flow.failed_exits, flow.host.clone()))
+                .unwrap_or((u32::MAX, None));
+            match self.egress.select_for(now, excluded, host.as_deref()) {
                 Some(index) => Some(index),
                 None => {
                     let flow = self.flows.get_mut(&handle).expect("checked above");

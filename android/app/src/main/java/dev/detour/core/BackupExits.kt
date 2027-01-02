@@ -2,6 +2,7 @@ package dev.detour.core
 
 import org.json.JSONArray
 import org.json.JSONObject
+import java.util.UUID
 
 /** Maximum ordered failover exits accepted from settings or persisted state. */
 internal const val MAX_BACKUP_EXITS = 30
@@ -16,6 +17,8 @@ data class BackupExit(
     val address: String = "",
     val username: String = "",
     val password: String = "",
+    /** Stable local identity used by exit preferences; never sent as a credential. */
+    val id: String = UUID.randomUUID().toString(),
 ) {
     val configured: Boolean get() = Prefs.isProxyEndpoint(address)
 }
@@ -43,6 +46,7 @@ internal object BackupExitCodec {
                         address = item.optString("address"),
                         username = item.optString("username"),
                         password = item.optString("password"),
+                        id = item.optString("id").ifBlank { "legacy-$index" },
                     ),
                 )
             }
@@ -60,7 +64,8 @@ internal object BackupExitCodec {
                     .put("kind", exit.kind)
                     .put("address", exit.address)
                     .put("username", exit.username)
-                    .put("password", exit.password),
+                    .put("password", exit.password)
+                    .put("id", exit.id),
             )
         }
         return array.toString()
