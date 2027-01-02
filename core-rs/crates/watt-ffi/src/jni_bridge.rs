@@ -211,6 +211,24 @@ pub extern "system" fn Java_dev_detour_core_Kernel_nativeStep(
     result
 }
 
+/// Power-aware variant of `nativeStep`: wait up to the shell's chosen budget.
+/// Negative values are treated as zero and clamped again in the native core.
+#[no_mangle]
+pub extern "system" fn Java_dev_detour_core_Kernel_nativeStepForMillis(
+    _env: JNIEnv,
+    _class: JClass,
+    handle: jlong,
+    wait_ms: jint,
+) -> jint {
+    let Some(claim) = (unsafe { claim_engine(handle) }) else {
+        return -1;
+    };
+    let engine = unsafe { &mut *(handle as *mut WattEngine) };
+    let result = crate::step_with_wait(engine, wait_ms.max(0) as u32) as jint;
+    drop(claim);
+    result
+}
+
 #[no_mangle]
 pub extern "system" fn Java_dev_detour_core_Kernel_nativeReplaceRules(
     mut env: JNIEnv,
@@ -597,8 +615,13 @@ pub extern "system" fn Java_dev_detour_core_Kernel_nativeProxyStats(
         set_error(&mut env, "the proxy is not running");
         return -1;
     }
-    let stats =
-        crate::collect_proxy_stats(unsafe { &(*(handle as *mut crate::WattProxy)).stats });
+    // Go through the same counted registry lease as the C accessors. A reload
+    // or stats poll racing `stop` is either accepted and waited for by `stop`,
+    // or refused here with an error; it never dereferences a freed handle.
+    let Some(stats) = crate::proxy_stats_snapshot(handle as *mut crate::WattProxy) else {
+        set_error(&mut env, "the proxy is not running");
+        return -1;
+    };
     let values = [
         stats.connections,
         stats.matched,
@@ -782,7 +805,10 @@ pub extern "system" fn Java_dev_detour_core_Kernel_nativeMitmStats(
         set_error(&mut env, "the mitm proxy is not running");
         return -1;
     }
-    let stats = crate::collect_mitm_stats(unsafe { &(*(handle as *mut crate::WattMitm)).proxy });
+    let Some(stats) = crate::mitm_stats_snapshot(handle as *mut crate::WattMitm) else {
+        set_error(&mut env, "the mitm proxy is not running");
+        return -1;
+    };
     let values = [
         stats.connections,
         stats.handshakes,

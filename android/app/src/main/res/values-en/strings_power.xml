@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="power_mode_title">Power mode</string>
+    <string name="power_mode_background_note">Background maintenance currently covers the automatic update check at startup. Manual refreshes, manual checks and tunnel forwarding are never restricted by the power mode.</string>
+    <string name="power_mode_performance_title">Performance</string>
+    <string name="power_mode_performance_summary">Keeps sampling and polling at their fastest cadence: the on-screen rate updates every 0.25 seconds, statistics refresh as often as once per second, and root mode checks the hosts file every 3 seconds. Nothing slows down or is deferred, whether the screen is on or off and whether the device is charging.</string>
+    <string name="power_mode_performance_battery">Highest battery use. Best while charging or when you need the most immediate rate and statistics updates.</string>
+    <string name="power_mode_smart_title">Smart power saving</string>
+    <string name="power_mode_smart_summary">The default. Keeps the original cadence while the screen is on or the device is charging. When the screen is off on battery it slows down: the on-screen rate is sampled every 2 seconds, and statistics and hosts checks refresh every 15 seconds. If a tunnel is running it also defers automatic update checks in that state. With no tunnel running, screen-off does not defer background maintenance.</string>
+    <string name="power_mode_smart_battery">The default choice. On battery it slows down only after the screen turns off, and charging restores the original cadence even with the screen off. Tunnel traffic is never paused because the screen is off.</string>
+    <string name="power_mode_saver_title">Maximum power saving</string>
+    <string name="power_mode_saver_summary">On battery the intervals grow further: with the screen on, the on-screen rate is sampled every second and statistics refresh every 10 seconds. With the screen off, the rate is sampled every 3 seconds, statistics and hosts checks refresh every 30 seconds, and the proxy is polled once per second; automatic update checks are deferred. Charging restores a faster cadence: the rate every second and statistics every 5 seconds, with background maintenance allowed again.</string>
+    <string name="power_mode_saver_battery">Most economical. On battery the startup automatic update check is deferred, and screen-off makes the rate display and statistics visibly slower. Manual actions and tunnel forwarding still work, and charging restores normal behaviour automatically.</string>
+</resources>

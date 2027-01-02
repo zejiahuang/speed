@@ -1,0 +1,26 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="split_tunnel_title">Per-app routing</string>
+    <string name="split_tunnel_summary_off">Off · all apps use the VPN</string>
+    <string name="split_tunnel_summary_exclude">Bypassing the VPN: %1$d apps</string>
+    <string name="split_tunnel_summary_include">Using the VPN: only the selected %1$d apps</string>
+    <string name="split_tunnel_configure">Configure</string>
+    <string name="split_tunnel_dialog_title">Per-app routing</string>
+    <string name="split_tunnel_intro">Applies to VPN mode only. Saving reconnects a running VPN immediately; proxy and root modes are unaffected.</string>
+    <string name="split_tunnel_mode_off">Off: all apps use the VPN</string>
+    <string name="split_tunnel_mode_exclude">Exclude selected apps: they connect directly</string>
+    <string name="split_tunnel_mode_include">Include selected apps only: all others connect directly</string>
+    <string name="split_tunnel_search">Search app name or package</string>
+    <string name="split_tunnel_loading">Loading installed apps…</string>
+    <string name="split_tunnel_empty">No matching apps</string>
+    <string name="split_tunnel_selected_count">Selected: %1$d</string>
+    <string name="split_tunnel_clear">Clear selection</string>
+    <string name="split_tunnel_include_needs_selection">Select at least one app for the include-only mode</string>
+    <string name="split_tunnel_note">Detour is never routed through its own tunnel, so upstream connections cannot be captured in a loop. Other VPN apps, work profiles and apps without a launcher entry are not listed.</string>
+    <string name="split_tunnel_saved">Per-app routing saved. It will apply the next time the VPN starts.</string>
+    <string name="split_tunnel_reconnecting">Per-app routing saved. Reconnecting the VPN…</string>
+    <string name="split_tunnel_apply">Save</string>
+    <string name="split_tunnel_cancel">Cancel</string>
+    <string name="log_split_tunnel_skipped">Per-app routing: skipped unavailable app %1$s</string>
+    <string name="log_split_tunnel_allowlist_empty">Per-app routing: none of the selected apps remain installed; falling back to routing all apps through the VPN</string>
+</resources>

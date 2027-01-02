@@ -161,6 +161,7 @@ object UpdateState {
      */
     fun shouldAutoCheck(prefs: Prefs): Boolean =
         prefs.autoCheckUpdate &&
+            !prefs.offline &&
             System.currentTimeMillis() - prefs.lastUpdateCheckAt >= MIN_AUTO_CHECK_INTERVAL_MS
 
     /**
@@ -208,16 +209,23 @@ object UpdateState {
         // `finally` guarantees the reset on every exit path.
         val outcome = try {
             withContext(Dispatchers.IO) {
-                runCatching {
-                    UpdateChecker.check(
-                        context,
-                        url,
-                        BuildConfig.VERSION_CODE,
-                        BuildConfig.VERSION_NAME,
-                        channel,
-                    )
-                }.getOrElse { error ->
-                    UpdateChecker.Result.Failed(error.message ?: context.getString(R.string.common_unknown))
+                if (prefs.offline) {
+                    // Offline mode is a promise that this app will not originate
+                    // requests. The manual button must honour it too; a check
+                    // launched before the toggle is allowed to finish normally.
+                    UpdateChecker.Result.Failed(context.getString(R.string.err_offline_update))
+                } else {
+                    runCatching {
+                        UpdateChecker.check(
+                            context,
+                            url,
+                            BuildConfig.VERSION_CODE,
+                            BuildConfig.VERSION_NAME,
+                            channel,
+                        )
+                    }.getOrElse { error ->
+                        UpdateChecker.Result.Failed(error.message ?: context.getString(R.string.common_unknown))
+                    }
                 }
             }
         } finally {

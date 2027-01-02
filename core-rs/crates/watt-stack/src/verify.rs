@@ -116,7 +116,7 @@ pub(crate) enum Entry {
 }
 
 /// The table: a verdict and when it was reached, per host and address.
-type Table = HashMap<(String, IpAddr), Entry>;
+type Table = HashMap<(String, SocketAddr), Entry>;
 
 /// The verdict table, shared between the relay loop and the probes.
 #[derive(Clone, Default)]
@@ -144,8 +144,17 @@ impl Verdicts {
     /// read as a `false` verdict: doing so would tell the dial path that an
     /// address serves the wrong certificate when nobody has asked it yet.
     pub fn get(&self, host: &str, address: IpAddr) -> Option<bool> {
+        self.get_target(host, SocketAddr::new(address, 443))
+    }
+
+    /// What is known about this exact `host:port` destination, if anything.
+    ///
+    /// Verdicts are per destination socket, not per IP: a certificate that is
+    /// wrong on port 443 says nothing about the same address on another port,
+    /// and a probe must ask the port the flow is actually dialling.
+    pub fn get_target(&self, host: &str, target: SocketAddr) -> Option<bool> {
         let table = self.inner.lock().ok()?;
-        match table.get(&(host.to_string(), address))? {
+        match table.get(&(host.to_string(), target))? {
             // Still running, or abandoned by a thread that never reported. Either
             // way there is no verdict to give — and an abandoned one must not
             // keep answering `None` forever, which is why the caller is allowed
@@ -168,7 +177,8 @@ impl Verdicts {
             return Vec::new();
         };
         let mut rows = Vec::with_capacity(table.len());
-        for ((host, address), entry) in table.iter() {
+        for ((host, target), entry) in table.iter() {
+            let address = target.ip();
             // Each arm applies its own entry's TTL, exactly as `get` does. The
             // state strings are the wire names the shell matches on, so they are
             // fixed here rather than spelled at the call site.
@@ -185,17 +195,21 @@ impl Verdicts {
                 ),
             };
             if age <= ttl {
-                rows.push((host.clone(), *address, state, age));
+                rows.push((host.clone(), address, state, age));
             }
         }
         rows
     }
 
     fn put(&self, host: &str, address: IpAddr, verdict: Entry) {
+        self.put_target(host, SocketAddr::new(address, 443), verdict);
+    }
+
+    fn put_target(&self, host: &str, target: SocketAddr, verdict: Entry) {
         let Ok(mut table) = self.inner.lock() else {
             return;
         };
-        table.insert((host.to_string(), address), verdict);
+        table.insert((host.to_string(), target), verdict);
         // Bounded: a long-lived tunnel sees many hosts, and an unbounded table is
         // a leak with extra steps. Clearing is fine — it is a cache.
         if table.len() > 4096 {
@@ -216,13 +230,29 @@ impl Verdicts {
     /// are skipped so that a burst of connections to one domain does not start a
     /// probe per connection.
     pub fn check(&self, host: &str, addresses: &[IpAddr]) {
+        let targets: Vec<SocketAddr> = addresses
+            .iter()
+            .map(|address| SocketAddr::new(*address, 443))
+            .collect();
+        self.check_targets(host, &targets);
+    }
+
+    /// Start checking the exact destination sockets against `host`.
+    ///
+    /// Ports that are clearly not TLS (port 80) are skipped entirely: no marker,
+    /// no pending wait, no handshake. A refused or timed-out plain-HTTP probe
+    /// would otherwise be recorded as a certificate failure and delay the flow.
+    pub fn check_targets(&self, host: &str, targets: &[SocketAddr]) {
         let mut pending = Vec::new();
         {
             let Ok(mut table) = self.inner.lock() else {
                 return;
             };
-            for address in addresses {
-                let key = (host.to_string(), *address);
+            for target in targets {
+                if !probe::tls_expected(target.port()) {
+                    continue;
+                }
+                let key = (host.to_string(), *target);
                 match table.get(&key) {
                     // A settled verdict that is still fresh, under its own TTL.
                     Some(Entry::Covers { at }) if at.elapsed() <= TTL => continue,
@@ -241,13 +271,13 @@ impl Verdicts {
                                 started: Instant::now(),
                             },
                         );
-                        pending.push(*address);
+                        pending.push(*target);
                     }
                 }
             }
         }
 
-        for address in pending {
+        for target in pending {
             let name = host.to_string();
             let verdicts = self.clone();
             // A second copy for the closure: the outer one is still needed on the
@@ -256,11 +286,10 @@ impl Verdicts {
             let spawned = std::thread::Builder::new()
                 .name("watt-cert".to_string())
                 .spawn(move || {
-                    let target = SocketAddr::new(address, 443);
                     match probe::check(target, &worker_name) {
-                        probe::Probe::Covers => verdicts.put(
+                        probe::Probe::Covers => verdicts.put_target(
                             &worker_name,
-                            address,
+                            target,
                             Entry::Covers {
                                 at: Instant::now(),
                             },
@@ -268,9 +297,9 @@ impl Verdicts {
                         // The address answered with someone else's certificate.
                         // A property of the address, so remembered for a long
                         // time.
-                        probe::Probe::DoesNotCover => verdicts.put(
+                        probe::Probe::DoesNotCover => verdicts.put_target(
                             &worker_name,
-                            address,
+                            target,
                             Entry::Doubtful {
                                 why: Doubt::WrongCertificate,
                                 at: Instant::now(),
@@ -280,9 +309,9 @@ impl Verdicts {
                         // address — the tunnel's failover pays a full connect
                         // timeout per candidate — but a much weaker claim, so it
                         // is forgotten quickly.
-                        probe::Probe::Unreachable => verdicts.put(
+                        probe::Probe::Unreachable => verdicts.put_target(
                             &worker_name,
-                            address,
+                            target,
                             Entry::Doubtful {
                                 why: Doubt::Unreachable,
                                 at: Instant::now(),
@@ -292,7 +321,7 @@ impl Verdicts {
                         // rather than treating "could not tell" as "no".
                         probe::Probe::Inconclusive => {
                             if let Ok(mut table) = verdicts.inner.lock() {
-                                table.remove(&(worker_name.clone(), address));
+                                table.remove(&(worker_name.clone(), target));
                             }
                         }
                     }
@@ -300,7 +329,7 @@ impl Verdicts {
             if spawned.is_err() {
                 // Out of threads. Leave it unverified rather than marking it bad.
                 if let Ok(mut table) = self.inner.lock() {
-                    table.remove(&(name, address));
+                    table.remove(&(name, target));
                 }
             }
         }
@@ -314,11 +343,22 @@ impl Verdicts {
     /// wait exists to collect — missing that is how a flow came to dial the
     /// address the probe was about to reject.
     pub fn any_pending(&self, host: &str, addresses: &[IpAddr]) -> bool {
+        let targets: Vec<SocketAddr> = addresses
+            .iter()
+            .map(|address| SocketAddr::new(*address, 443))
+            .collect();
+        self.any_pending_targets(host, &targets)
+    }
+
+    /// Whether any of these exact destinations has no settled verdict yet.
+    pub fn any_pending_targets(&self, host: &str, targets: &[SocketAddr]) -> bool {
         let Ok(table) = self.inner.lock() else {
             return false;
         };
-        addresses.iter().any(|address| {
-            match table.get(&(host.to_string(), *address)) {
+        targets
+            .iter()
+            .filter(|target| probe::tls_expected(target.port()))
+            .any(|target| match table.get(&(host.to_string(), *target)) {
                 None => true,
                 // A live probe is what the wait exists to collect. An abandoned
                 // one is not, or the flow would wait out its whole budget for an
@@ -326,8 +366,7 @@ impl Verdicts {
                 Some(Entry::InFlight { started }) => started.elapsed() <= IN_FLIGHT_TTL,
                 Some(Entry::Covers { at }) => at.elapsed() > TTL,
                 Some(Entry::Doubtful { why, at }) => at.elapsed() > why.ttl(),
-            }
-        })
+            })
     }
 }
 
@@ -593,5 +632,77 @@ mod tests {
             .find(|(_, candidate, _, _)| *candidate == covers)
             .expect("the covers entry is present");
         assert!(*age < Duration::from_secs(5), "age should be tiny, was {age:?}");
+    }
+
+    #[test]
+    fn a_probe_dials_the_flows_actual_destination_port() {
+        // A named TCP flow on a non-443 port must be probed on the port it is
+        // really dialling. The listener below is the proof: it only accepts if
+        // the probe used this exact ephemeral port.
+        let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let target = SocketAddr::from(([127, 0, 0, 1], port));
+        let verdicts = Verdicts::new();
+
+        verdicts.check_targets("example.com", &[target]);
+        assert!(
+            verdicts.any_pending_targets("example.com", &[target]),
+            "the in-flight marker is keyed by the actual destination"
+        );
+
+        let deadline = Instant::now() + Duration::from_secs(3);
+        let mut accepted = false;
+        while Instant::now() < deadline {
+            match listener.accept() {
+                Ok((_stream, peer)) => {
+                    assert_eq!(peer.ip(), IpAddr::V4(Ipv4Addr::LOCALHOST));
+                    accepted = true;
+                    break;
+                }
+                Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => {
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+                Err(err) => panic!("accepting the certificate probe: {err}"),
+            }
+        }
+        assert!(
+            accepted,
+            "no probe arrived on the flow's port {port}; it was probably sent to fixed 443"
+        );
+
+        // Dropping the accepted stream ends the probe without a certificate;
+        // the in-flight marker must be cleared, never left as a rejection.
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while Instant::now() < deadline
+            && matches!(
+                verdicts.inner.lock().ok().and_then(|table| table.get(&("example.com".to_string(), target)).map(|_| ())),
+                Some(())
+            )
+        {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(verdicts.get_target("example.com", target), None);
+        assert_eq!(
+            verdicts.get("example.com", IpAddr::V4(Ipv4Addr::LOCALHOST)),
+            None,
+            "nothing may be recorded against the fixed 443 destination"
+        );
+    }
+
+    #[test]
+    fn plain_http_port_is_neither_probed_nor_awaited() {
+        let target = SocketAddr::from(([127, 0, 0, 1], 80));
+        let verdicts = Verdicts::new();
+        verdicts.check_targets("example.com", &[target]);
+        assert!(
+            !verdicts.any_pending_targets("example.com", &[target]),
+            "a plain HTTP destination must not hold a dial waiting for a TLS verdict"
+        );
+        assert_eq!(verdicts.get_target("example.com", target), None);
+        assert!(
+            verdicts.inner.lock().unwrap().is_empty(),
+            "no marker of any kind may be inserted for port 80"
+        );
     }
 }

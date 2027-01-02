@@ -615,13 +615,13 @@ impl TcpFlow {
         if self
             .candidates
             .iter()
-            .all(|candidate| verdicts.get(host, candidate.ip()).is_none())
+            .all(|candidate| verdicts.get_target(host, *candidate).is_none())
         {
             return;
         }
 
         self.candidates.sort_by_key(|candidate| {
-            match verdicts.get(host, candidate.ip()) {
+            match verdicts.get_target(host, *candidate) {
                 Some(true) => 0,  // confirmed to serve this host
                 None => 1,        // not checked, or checked and inconclusive
                 Some(false) => 2, // checked and did not cover it
@@ -704,11 +704,11 @@ impl TcpFlow {
         // is all that remains, the flow has nowhere better to go and must try
         // what it has.
         while self.next_candidate < self.candidates.len()
-            && verdicts.get(host, self.candidates[self.next_candidate].ip()) == Some(false)
+            && verdicts.get_target(host, self.candidates[self.next_candidate]) == Some(false)
         {
             let has_better = self.candidates[self.next_candidate + 1..]
                 .iter()
-                .any(|candidate| verdicts.get(host, candidate.ip()) != Some(false));
+                .any(|candidate| verdicts.get_target(host, *candidate) != Some(false));
             if !has_better {
                 return;
             }
@@ -1275,16 +1275,15 @@ impl TcpRelay {
                 flow.skip_rejected(name, &self.verdicts);
 
                 // Ask about the rest, off this loop.
-                let addresses: Vec<IpAddr> =
-                    flow.candidates.iter().map(|candidate| candidate.ip()).collect();
-                self.verdicts.check(name, &addresses);
+                let targets: Vec<SocketAddr> = flow.candidates.clone();
+                self.verdicts.check_targets(name, &targets);
 
                 // Hold the dial briefly while the answer arrives. The client is
                 // already connected to the listener and waiting for a handshake,
                 // so this is latency on a handshake that was going to cost a
                 // round trip anyway — and it is what turns "the fastest wrong
                 // address wins" into "the right one wins".
-                if self.verdicts.any_pending(name, &addresses) {
+                if self.verdicts.any_pending_targets(name, &targets) {
                     flow.verify_by = Some(now + verify::WAIT);
                 }
             }
@@ -2195,9 +2194,9 @@ impl TcpRelay {
             };
             flow.order_by_verdicts(&name, &self.verdicts);
             flow.skip_rejected(&name, &self.verdicts);
-            let addresses: Vec<IpAddr> = flow.candidates.iter().map(|c| c.ip()).collect();
-            self.verdicts.check(&name, &addresses);
-            if self.verdicts.any_pending(&name, &addresses) {
+            let targets: Vec<SocketAddr> = flow.candidates.clone();
+            self.verdicts.check_targets(&name, &targets);
+            if self.verdicts.any_pending_targets(&name, &targets) {
                 flow.verify_by = Some(now + verify::WAIT);
             }
         }

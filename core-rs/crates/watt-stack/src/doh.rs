@@ -211,7 +211,12 @@ impl DohEndpoint {
     /// the default one.
     fn host_header(&self) -> String {
         let name = if self.host.is_empty() {
-            self.addr.ip().to_string()
+            match self.addr.ip() {
+                // An IPv6 literal in a Host header must be bracketed, or the
+                // colons of the address are indistinguishable from a port.
+                IpAddr::V6(ip) => format!("[{ip}]"),
+                IpAddr::V4(ip) => ip.to_string(),
+            }
         } else {
             self.host.clone()
         };
@@ -620,14 +625,38 @@ fn attempt_once(
     // The answer has to be a response to the question that was asked. A gateway
     // that returns someone else's answer, or a query, is not answering this one,
     // and handing that to the client would be worse than reporting a failure.
-    let message = dns::Message::parse(&body).map_err(|_| "not dns")?;
-    if message.is_query() {
+    validate_response(query, &body)?;
+    Ok(body)
+}
+
+/// Check that `body` is a response to exactly the question in `query`.
+///
+/// Matching only the transaction id is not enough: a misbehaving gateway can
+/// echo the id while answering a different name, type or class. The client
+/// would then accept an answer it never asked for. Name comparison is
+/// case-insensitive per DNS rules; type and class must match exactly, and the
+/// response must carry the same single question (DoH clients send one).
+fn validate_response(query: &[u8], body: &[u8]) -> Result<(), &'static str> {
+    let asked = dns::Message::parse(query).map_err(|_| "not dns")?;
+    let answered = dns::Message::parse(body).map_err(|_| "not dns")?;
+    if answered.is_query() {
         return Err("not a response");
     }
-    if message.id != dns::Message::parse(query).map_err(|_| "not dns")?.id {
+    if answered.id != asked.id {
         return Err("wrong transaction");
     }
-    Ok(body)
+    if answered.questions.len() != asked.questions.len() {
+        return Err("wrong question");
+    }
+    for (question, answer) in asked.questions.iter().zip(answered.questions.iter()) {
+        if !answer.name.eq_ignore_ascii_case(&question.name)
+            || answer.qtype != question.qtype
+            || answer.qclass != question.qclass
+        {
+            return Err("wrong question");
+        }
+    }
+    Ok(())
 }
 
 /// Read one byte, mapping a socket timeout to a refusal.
@@ -911,5 +940,104 @@ mod tests {
         assert_eq!(counters.queries, 1);
         assert_eq!(counters.failed, 1);
         assert_eq!(counters.answered, 0);
+    }
+
+    fn dns_message(id: u16, flags: u16, name: &str, qtype: u16, qclass: u16) -> Vec<u8> {
+        crate::dns::Message {
+            id,
+            flags,
+            questions: vec![crate::dns::Question {
+                name: name.to_string(),
+                qtype,
+                qclass,
+            }],
+            answers: Vec::new(),
+            authorities: Vec::new(),
+            additionals: Vec::new(),
+        }
+        .encode()
+        .expect("encodes")
+    }
+
+    #[test]
+    fn a_doh_response_must_answer_the_same_question() {
+        let query = dns_message(
+            0x1234,
+            crate::dns::FLAG_RD,
+            "example.com",
+            crate::dns::TYPE_A,
+            crate::dns::CLASS_IN,
+        );
+        let response = dns_message(
+            0x1234,
+            crate::dns::FLAG_RD | crate::dns::FLAG_QR,
+            "example.com",
+            crate::dns::TYPE_A,
+            crate::dns::CLASS_IN,
+        );
+        assert_eq!(validate_response(&query, &response), Ok(()));
+        // DNS names compare case-insensitively.
+        let upper = dns_message(
+            0x1234,
+            crate::dns::FLAG_RD | crate::dns::FLAG_QR,
+            "EXAMPLE.COM",
+            crate::dns::TYPE_A,
+            crate::dns::CLASS_IN,
+        );
+        assert_eq!(validate_response(&query, &upper), Ok(()));
+
+        // A different name with the same transaction id is not our answer.
+        let wrong_name = dns_message(
+            0x1234,
+            crate::dns::FLAG_QR,
+            "evil.example",
+            crate::dns::TYPE_A,
+            crate::dns::CLASS_IN,
+        );
+        assert_eq!(validate_response(&query, &wrong_name), Err("wrong question"));
+
+        // Same name but a different type or class is still a different question.
+        let wrong_type = dns_message(
+            0x1234,
+            crate::dns::FLAG_QR,
+            "example.com",
+            crate::dns::TYPE_AAAA,
+            crate::dns::CLASS_IN,
+        );
+        assert_eq!(validate_response(&query, &wrong_type), Err("wrong question"));
+        let wrong_class = dns_message(
+            0x1234,
+            crate::dns::FLAG_QR,
+            "example.com",
+            crate::dns::TYPE_A,
+            3,
+        );
+        assert_eq!(validate_response(&query, &wrong_class), Err("wrong question"));
+
+        // Wrong id, a query echoed back, and a non-DNS body are all rejected.
+        let wrong_id = dns_message(
+            0x9999,
+            crate::dns::FLAG_QR,
+            "example.com",
+            crate::dns::TYPE_A,
+            crate::dns::CLASS_IN,
+        );
+        assert_eq!(validate_response(&query, &wrong_id), Err("wrong transaction"));
+        assert_eq!(validate_response(&query, &query), Err("not a response"));
+        assert_eq!(validate_response(&query, b"not dns"), Err("not dns"));
+    }
+
+    #[test]
+    fn an_ipv6_endpoint_is_bracketed_in_the_host_header() {
+        let endpoint =
+            DohEndpoint::parse("https://[2606:4700:4700::1111]/dns-query", None).expect("parses");
+        assert_eq!(endpoint.host_header(), "[2606:4700:4700::1111]");
+
+        let endpoint = DohEndpoint::parse("https://[2606:4700:4700::1111]:8443/dns-query", None)
+            .expect("parses");
+        assert_eq!(endpoint.host_header(), "[2606:4700:4700::1111]:8443");
+
+        let endpoint = DohEndpoint::parse("https://1.1.1.1/dns-query", None).expect("parses");
+        assert_eq!(endpoint.host_header(), "1.1.1.1");
     }
 }

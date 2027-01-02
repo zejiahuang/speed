@@ -102,6 +102,12 @@ void watt_free_buffer(uint8_t *buffer, size_t len);
 /* Run one pass over the tunnel. Returns packets emitted, or -1 on failure. */
 int32_t watt_engine_step(WattEngine *engine);
 
+/*
+ * Like watt_engine_step, but waits at most wait_ms milliseconds for tunnel
+ * activity. The native core clamps wait_ms to 5..250 ms.
+ */
+int32_t watt_engine_step_for_millis(WattEngine *engine, uint32_t wait_ms);
+
 /* Swap in a new rule document. Flows already running are not disturbed.
  * Returns 0 on success, -1 on failure. */
 int32_t watt_engine_replace_rules(WattEngine *engine,

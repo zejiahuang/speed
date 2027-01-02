@@ -5,9 +5,15 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.Intent
+import android.content.pm.PackageManager
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
+import android.net.NetworkRequest
 import android.net.VpnService
 import android.os.Build
 import android.os.ParcelFileDescriptor
+import android.os.SystemClock
 import androidx.core.app.NotificationCompat
 import dev.detour.MainActivity
 import dev.detour.R
@@ -66,6 +72,15 @@ class DetourVpnService : VpnService() {
      */
     private var dnsRedirect: DnsRedirect? = null
     private var tunnel: ParcelFileDescriptor? = null
+
+    // Automatic recovery is armed only after the tunnel is ON. The first
+    // callback describes the network that was already there; only a later
+    // underlying network arrival schedules a debounced rebuild.
+    private var recoveryCallback: ConnectivityManager.NetworkCallback? = null
+    private var recoveryJob: Job? = null
+    private var recoveryArmed = false
+    private var recoveryEpoch = 0L
+    private var lastRecoveryAt = 0L
 
     /**
      * Set by [fail] so the stop that follows keeps the error on screen.
@@ -228,6 +243,98 @@ class DetourVpnService : VpnService() {
     }
 
     /**
+     * Watch for a new non-VPN Internet network while the VPN is running. The
+     * callback never brings up a stopped tunnel and never handles the VPN's own
+     * network. Callbacks arrive on a binder thread; the restart itself is
+     * debounced on the service scope and runs only after a short settle time.
+     */
+    private fun startNetworkRecovery() {
+        stopNetworkRecovery()
+        if (!Prefs.of(this).autoRecoverNetwork) return
+        val manager = getSystemService(ConnectivityManager::class.java) ?: return
+        recoveryArmed = false
+        lateinit var callback: ConnectivityManager.NetworkCallback
+        callback = object : ConnectivityManager.NetworkCallback() {
+            override fun onAvailable(network: Network) {
+                val caps = runCatching { manager.getNetworkCapabilities(network) }.getOrNull()
+                val underlying = NetworkRecoveryPolicy.isUnderlyingInternet(
+                    isVpn = caps?.hasTransport(NetworkCapabilities.TRANSPORT_VPN) == true,
+                    hasInternet = caps?.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) == true,
+                )
+                if (!underlying) return
+                synchronized(this@DetourVpnService) {
+                    if (recoveryCallback !== callback || !recoveryArmed) return
+                    recoveryEpoch++
+                    val epoch = recoveryEpoch
+                    recoveryJob?.cancel()
+                    recoveryJob = scope.launch {
+                        delay(NetworkRecoveryPolicy.SETTLE_MS)
+                        val stillCurrent = synchronized(this@DetourVpnService) {
+                            recoveryCallback === callback && recoveryEpoch == epoch
+                        }
+                        if (!stillCurrent) return@launch
+                        val status = KernelState.status.value
+                        val now = SystemClock.elapsedRealtime()
+                        if (!NetworkRecoveryPolicy.mayRestart(
+                                phase = status.phase,
+                                mode = status.mode,
+                                enabled = Prefs.of(this@DetourVpnService).autoRecoverNetwork,
+                                lastRestartAtMillis = lastRecoveryAt,
+                                nowMillis = now,
+                            )
+                        ) return@launch
+                        lastRecoveryAt = now
+                        KernelState.log(
+                            this@DetourVpnService,
+                            KernelState.LogEntry.Level.INFO,
+                            TAG,
+                            R.string.log_network_recovery,
+                        )
+                        restart(KernelState.Mode.VPN)
+                    }
+                }
+            }
+        }
+        try {
+            val request = NetworkRequest.Builder()
+                .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+                .build()
+            manager.registerNetworkCallback(request, callback)
+            recoveryCallback = callback
+        } catch (err: RuntimeException) {
+            KernelState.log(
+                this,
+                KernelState.LogEntry.Level.WARN,
+                TAG,
+                R.string.log_network_recovery_unavailable,
+                err.javaClass.simpleName,
+            )
+            return
+        }
+        scope.launch {
+            delay(NetworkRecoveryPolicy.ARM_GRACE_MS)
+            synchronized(this@DetourVpnService) {
+                if (recoveryCallback === callback) recoveryArmed = true
+            }
+        }
+    }
+
+    @Synchronized
+    private fun stopNetworkRecovery() {
+        recoveryEpoch++
+        recoveryArmed = false
+        recoveryJob?.cancel()
+        recoveryJob = null
+        val callback = recoveryCallback
+        recoveryCallback = null
+        if (callback != null) {
+            runCatching {
+                getSystemService(ConnectivityManager::class.java)?.unregisterNetworkCallback(callback)
+            }
+        }
+    }
+
+    /**
      * The mode that needs neither TUN nor root.
      *
      * No tunnel, no `VpnService` consent, no protector — the kernel simply listens
@@ -323,6 +430,7 @@ class DetourVpnService : VpnService() {
             R.string.log_kernel_started_vpn,
         )
         updateNotification(getString(R.string.home_state_on))
+        startNetworkRecovery()
 
         runLoop()
     }
@@ -459,7 +567,37 @@ class DetourVpnService : VpnService() {
             // The kernel answers DNS from the rule set, so the tunnel has to be
             // the resolver the system hands out.
             .addDnsServer(TUNNEL_DNS)
-            .addDisallowedApplication(packageName)
+
+        // Per-app routing is applied before the interface is established: the
+        // package list is part of the VPN consent, not a runtime firewall rule.
+        // Keep going if an app was uninstalled after it was selected.
+        val splitPlan = SplitTunnelStore.getPlan(this)
+        val splitRouting = splitPlan.routing(packageName)
+        var allowedAdded = 0
+        for (pkg in splitRouting.allowed) {
+            try {
+                builder.addAllowedApplication(pkg)
+                allowedAdded++
+            } catch (_: PackageManager.NameNotFoundException) {
+                KernelState.log(this, KernelState.LogEntry.Level.WARN, TAG, R.string.log_split_tunnel_skipped, pkg)
+            }
+        }
+        // An include list whose apps have all been uninstalled would otherwise
+        // leave Builder with no allowed packages, which Android interprets as
+        // "route every app". Fall back explicitly to normal full-device VPN
+        // routing instead. If at least one allowed app remains, Android excludes
+        // every other app (including Detour) on its own.
+        if (splitPlan.mode == SplitTunnelMode.INCLUDE && splitRouting.allowed.isNotEmpty() && allowedAdded == 0) {
+            builder.addDisallowedApplication(packageName)
+            KernelState.log(this, KernelState.LogEntry.Level.WARN, TAG, R.string.log_split_tunnel_allowlist_empty)
+        }
+        for (pkg in splitRouting.disallowed) {
+            try {
+                builder.addDisallowedApplication(pkg)
+            } catch (_: PackageManager.NameNotFoundException) {
+                KernelState.log(this, KernelState.LogEntry.Level.WARN, TAG, R.string.log_split_tunnel_skipped, pkg)
+            }
+        }
 
         // The public space, one prefix at a time. [PUBLIC_ROUTES] explains why the
         // private ranges are left out of the claim rather than claimed and refused.
@@ -508,7 +646,12 @@ class DetourVpnService : VpnService() {
 
             while (isActive) {
                 val current = engine ?: break
-                if (current.step() < 0) {
+                // The wait itself follows the live power profile: short when
+                // foreground traffic wants a responsive UI, longer while the
+                // screen is off or Saver is active. New readiness still wakes
+                // the poll early; this is a ceiling, not a sleep.
+                val power = PowerRuntime.profile(this@DetourVpnService)
+                if (current.step(power.rustMaxWaitMs.toInt()) < 0) {
                     fail(Kernel.lastError() ?: getString(R.string.err_kernel_error), ErrorReport.Reason.KERNEL)
                     break
                 }
@@ -517,11 +660,13 @@ class DetourVpnService : VpnService() {
                 // running tunnel rather than only the next one. A settings read is a
                 // volatile load and a snapshot read; the `step` above is the
                 // expensive call by orders of magnitude.
-                val reportIntervalMs =
-                    Prefs.of(this@DetourVpnService).statsIntervalSeconds.coerceIn(1, 60) * 1000L
+                val reportIntervalMs = PowerPolicy.effectiveStatsIntervalMs(
+                    Prefs.of(this@DetourVpnService).statsIntervalSeconds,
+                    power,
+                )
 
                 val now = System.currentTimeMillis()
-                val rateDue = now - lastRateSample >= RATE_SAMPLE_INTERVAL_MS
+                val rateDue = now - lastRateSample >= power.uiSampleMs
                 val reportDue = now - lastReport >= reportIntervalMs
                 if (!rateDue && !reportDue) continue
 
@@ -573,12 +718,15 @@ class DetourVpnService : VpnService() {
 
             while (isActive) {
                 val current = mitm ?: break
+                val power = PowerRuntime.profile(this@DetourVpnService)
 
                 // Re-read every tick so moving the "统计输出间隔" stepper changes a
                 // running proxy rather than only the next one, exactly as the
                 // tunnel's loop does.
-                val reportIntervalMs =
-                    Prefs.of(this@DetourVpnService).statsIntervalSeconds.coerceIn(1, 60) * 1000L
+                val reportIntervalMs = PowerPolicy.effectiveStatsIntervalMs(
+                    Prefs.of(this@DetourVpnService).statsIntervalSeconds,
+                    power,
+                )
 
                 val now = System.currentTimeMillis()
 
@@ -588,7 +736,7 @@ class DetourVpnService : VpnService() {
                 // removed by another app, the mode still reporting itself connected
                 // while hijacking nothing — is what this looks for; see
                 // `RootHelper.Session.reapplyHostsIfClobbered`.
-                if (now - lastHostsCheck >= HOSTS_CHECK_INTERVAL_MS) {
+                if (now - lastHostsCheck >= power.rootHostsCheckMs) {
                     lastHostsCheck = now
                     val session = rootSession
                     if (session != null && !session.hostsIntact()) {
@@ -604,16 +752,16 @@ class DetourVpnService : VpnService() {
                     }
                 }
 
-                val rateDue = now - lastRateSample >= RATE_SAMPLE_INTERVAL_MS
+                val rateDue = now - lastRateSample >= power.uiSampleMs
                 val reportDue = now - lastReport >= reportIntervalMs
                 if (!rateDue && !reportDue) {
-                    delay(PROXY_POLL_INTERVAL_MS)
+                    delay(power.proxyPollMs)
                     continue
                 }
 
                 val stats = current.stats()
                 if (stats == null) {
-                    delay(PROXY_POLL_INTERVAL_MS)
+                    delay(power.proxyPollMs)
                     continue
                 }
 
@@ -637,7 +785,7 @@ class DetourVpnService : VpnService() {
                         ),
                     )
                 }
-                delay(PROXY_POLL_INTERVAL_MS)
+                delay(power.proxyPollMs)
             }
         }
     }
@@ -665,24 +813,27 @@ class DetourVpnService : VpnService() {
 
             while (isActive) {
                 val current = proxy ?: break
+                val power = PowerRuntime.profile(this@DetourVpnService)
 
                 // Re-read every tick so moving the "统计输出间隔" stepper changes a
                 // running proxy rather than only the next one, exactly as the
                 // tunnel's and root mode's loops do.
-                val reportIntervalMs =
-                    Prefs.of(this@DetourVpnService).statsIntervalSeconds.coerceIn(1, 60) * 1000L
+                val reportIntervalMs = PowerPolicy.effectiveStatsIntervalMs(
+                    Prefs.of(this@DetourVpnService).statsIntervalSeconds,
+                    power,
+                )
 
                 val now = System.currentTimeMillis()
-                val rateDue = now - lastRateSample >= RATE_SAMPLE_INTERVAL_MS
+                val rateDue = now - lastRateSample >= power.uiSampleMs
                 val reportDue = now - lastReport >= reportIntervalMs
                 if (!rateDue && !reportDue) {
-                    delay(PROXY_POLL_INTERVAL_MS)
+                    delay(power.proxyPollMs)
                     continue
                 }
 
                 val stats = current.stats()
                 if (stats == null) {
-                    delay(PROXY_POLL_INTERVAL_MS)
+                    delay(power.proxyPollMs)
                     continue
                 }
 
@@ -706,7 +857,7 @@ class DetourVpnService : VpnService() {
                         ),
                     )
                 }
-                delay(PROXY_POLL_INTERVAL_MS)
+                delay(power.proxyPollMs)
             }
         }
     }
@@ -854,6 +1005,7 @@ class DetourVpnService : VpnService() {
         // anything running" has to be read *before* `stopLoop()` clears `loop`:
         // logging unconditionally reported two disconnects for one, and reported
         // a disconnect after a start that never succeeded.
+        stopNetworkRecovery()
         val wasRunning = loop != null || engine != null || proxy != null ||
             mitm != null || rootSession != null || tunnel != null
         runBlocking { stopLoop() }

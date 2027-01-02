@@ -278,6 +278,7 @@ object SettingsBackup {
         int("refresh_hours", { it.refreshHours }, { p, v -> p.updateRefreshHours(v) }),
         bool("offline", { it.offline }, { p, v -> p.updateOffline(v) }),
         bool("auto_connect", { it.autoConnect }, { p, v -> p.updateAutoConnect(v) }),
+        bool("auto_recover_network", { it.autoRecoverNetwork }, { p, v -> p.updateAutoRecoverNetwork(v) }),
         // Logs.
         int("stats_interval", { it.statsIntervalSeconds }, { p, v -> p.updateStatsInterval(v) }),
         bool("log_archive", { it.logArchive }, { p, v -> p.updateLogArchive(v) }),

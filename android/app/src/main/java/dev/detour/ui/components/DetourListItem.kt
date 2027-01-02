@@ -199,6 +199,23 @@ fun DetourToggleRow(
     }
 }
 
+/** A labelled setting whose control opens a picker or editor. */
+@Composable
+fun DetourActionRow(
+    label: String,
+    hint: String?,
+    actionLabel: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+) {
+    DetourRow(label, hint, modifier) {
+        DetourButton(onClick = onClick, enabled = enabled, variant = DetourButtonVariant.Text) {
+            Text(actionLabel)
+        }
+    }
+}
+
 /** A `− value +` row for a bounded integer. */
 @Composable
 fun DetourStepperRow(

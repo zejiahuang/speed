@@ -1,5 +1,7 @@
 package dev.detour.ui
 
+import android.content.Context
+import android.content.SharedPreferences
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -68,9 +70,17 @@ import dev.detour.core.Kernel
 import dev.detour.core.KernelState
 import dev.detour.core.Optimise
 import dev.detour.core.Prefs
+import dev.detour.core.PowerMode
+import dev.detour.core.PowerStore
 import dev.detour.core.RuleSource
 import dev.detour.core.RulesRepository
+import dev.detour.core.SceneProfile
+import dev.detour.core.SceneAutomationEngine
+import dev.detour.core.SceneAutomationStore
+import dev.detour.core.ScenePresets
 import dev.detour.core.SettingsBackup
+import dev.detour.core.SplitTunnelMode
+import dev.detour.core.SplitTunnelStore
 import dev.detour.core.WallpaperStore
 import dev.detour.ui.components.DetourActionRow
 import dev.detour.ui.components.DetourAlertDialog
@@ -87,12 +97,15 @@ import dev.detour.ui.components.DetourNavRow
 import dev.detour.ui.components.DetourPageHeader
 import dev.detour.ui.components.LocalBottomBarClearance
 import dev.detour.ui.components.DetourSearchField
+import dev.detour.ui.components.SceneAutomationDialog
 import dev.detour.ui.components.DetourSectionCard
 import dev.detour.ui.components.DetourSectionTitle
 import dev.detour.ui.components.DetourSegmentedRow
 import dev.detour.ui.components.DetourSliderRow
 import dev.detour.ui.components.DetourStepperRow
 import dev.detour.ui.components.DetourToggleRow
+import dev.detour.ui.components.SplitTunnelDialog
+import dev.detour.ui.components.DiagnosisDialog
 import dev.detour.ui.theme.LocalDetourMotion
 import dev.detour.ui.theme.LocalDetourSpacing
 import androidx.compose.ui.draw.drawBehind
@@ -135,6 +148,7 @@ enum class SettingsPage(
     @StringRes val summaryRes: Int,
 ) {
     CONNECTION(R.string.settings_section_connection, R.string.settings_page_connection),
+    DNS(R.string.settings_section_dns, R.string.settings_page_dns),
     LOGS(R.string.settings_section_logs, R.string.settings_page_logs),
     APPEARANCE(R.string.settings_section_appearance, R.string.settings_page_appearance),
     ADVANCED(R.string.settings_section_advanced, R.string.settings_page_advanced),
@@ -354,6 +368,26 @@ fun SettingsScreen(
     // keep the configuration it was taken from.
     val resources = LocalResources.current
     val prefs = Prefs.of(context)
+    var powerMode by remember { mutableStateOf(PowerStore.get(context)) }
+    // Automatic scenes change the stored power mode from a broadcast receiver,
+    // outside this screen. Keep the visible value in step so an unplug/restore
+    // is reflected immediately instead of only after leaving and reopening.
+    val powerPreferences = remember(context) {
+        context.applicationContext.getSharedPreferences("detour.prefs", Context.MODE_PRIVATE)
+    }
+    DisposableEffect(powerPreferences) {
+        val listener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
+            if (key == null || key == PowerStore.KEY) powerMode = PowerStore.get(context)
+        }
+        powerPreferences.registerOnSharedPreferenceChangeListener(listener)
+        onDispose { powerPreferences.unregisterOnSharedPreferenceChangeListener(listener) }
+    }
+    var splitMode by remember { mutableStateOf(SplitTunnelStore.getMode(context)) }
+    var splitPackages by remember { mutableStateOf(SplitTunnelStore.getPackages(context)) }
+    var showSplitDialog by remember { mutableStateOf(false) }
+    var showDiagnosisDialog by remember { mutableStateOf(false) }
+    var showSceneAutomation by remember { mutableStateOf(false) }
+    var automationCount by remember { mutableStateOf(SceneAutomationStore.read(context).enabled.size) }
     val status by KernelState.status.collectAsState()
     // `pending` is a question about the *running* engine, so it is only asked while
     // one is running — and only in VPN mode. Proxy mode takes no kernel settings at
@@ -768,6 +802,96 @@ fun SettingsScreen(
             },
         )
 
+        val autoRecoverLabel = stringResource(R.string.settings_auto_recover_network)
+        val autoRecoverHint = stringResource(R.string.settings_auto_recover_network_hint)
+        add(
+            SettingsRow(SettingsPage.CONNECTION, listOf(autoRecoverLabel, autoRecoverHint)) {
+                DetourToggleRow(
+                    label = autoRecoverLabel,
+                    hint = autoRecoverHint,
+                    checked = prefs.autoRecoverNetwork,
+                    onChange = { prefs.updateAutoRecoverNetwork(it) },
+                )
+            },
+        )
+
+        val sceneLabel = stringResource(R.string.settings_scene_profile)
+        val sceneHint = stringResource(R.string.settings_scene_profile_hint)
+        val sceneCustom = stringResource(R.string.settings_scene_profile_custom)
+        val sceneSelected = ScenePresets.matching(prefs, powerMode)?.id ?: "custom"
+        add(
+            SettingsRow(
+                page = SettingsPage.CONNECTION,
+                searchText = buildList {
+                    add(sceneLabel)
+                    add(sceneHint)
+                    add(sceneCustom)
+                    SceneProfile.entries.forEach { add(stringResource(it.titleRes)) }
+                },
+            ) {
+                DetourChoiceRow(
+                    label = sceneLabel,
+                    hint = if (sceneSelected == "custom") sceneCustom else sceneHint,
+                    options = SceneProfile.entries.map { it.id to it.titleRes },
+                    selected = sceneSelected,
+                    onSelect = { id ->
+                        val scene = SceneProfile.fromId(id)
+                        if (scene != null) {
+                            SceneAutomationEngine.manualSceneChosen(context, scene)
+                            powerMode = PowerStore.get(context)
+                        }
+                    },
+                )
+            },
+        )
+
+        val automationLabel = stringResource(R.string.settings_scene_automation)
+        val automationHint = if (automationCount == 0) {
+            stringResource(R.string.settings_scene_automation_hint)
+        } else {
+            stringResource(R.string.settings_scene_automation_active, automationCount)
+        }
+        add(
+            SettingsRow(SettingsPage.CONNECTION, listOf(automationLabel, automationHint)) {
+                DetourActionRow(
+                    label = automationLabel,
+                    hint = automationHint,
+                    actionLabel = stringResource(R.string.settings_scene_automation_action),
+                    onClick = { showSceneAutomation = true },
+                )
+            },
+        )
+
+        val splitTitle = stringResource(R.string.split_tunnel_title)
+        val splitSummary = when (splitMode) {
+            SplitTunnelMode.OFF -> stringResource(R.string.split_tunnel_summary_off)
+            SplitTunnelMode.EXCLUDE -> stringResource(R.string.split_tunnel_summary_exclude, splitPackages.size)
+            SplitTunnelMode.INCLUDE -> stringResource(R.string.split_tunnel_summary_include, splitPackages.size)
+        }
+        add(
+            SettingsRow(SettingsPage.CONNECTION, listOf(splitTitle, splitSummary)) {
+                DetourActionRow(
+                    label = splitTitle,
+                    hint = splitSummary,
+                    actionLabel = stringResource(R.string.split_tunnel_configure),
+                    onClick = { showSplitDialog = true },
+                )
+            },
+        )
+
+        val diagTitle = stringResource(R.string.diag_title)
+        val diagHint = stringResource(R.string.diag_entry_hint)
+        add(
+            SettingsRow(SettingsPage.CONNECTION, listOf(diagTitle, diagHint)) {
+                DetourActionRow(
+                    label = diagTitle,
+                    hint = diagHint,
+                    actionLabel = stringResource(R.string.diag_entry_action),
+                    onClick = { showDiagnosisDialog = true },
+                )
+            },
+        )
+
         // 断开前二次确认 sits here rather than in 外观, where it was until the page
         // split. The row is about what the disconnect button does, not about how
         // the app looks — its own hint says so, 避免误触把正在跑的下载掐掉 — and it
@@ -970,7 +1094,7 @@ fun SettingsScreen(
         }
         add(
             SettingsRow(
-                page = SettingsPage.CONNECTION,
+                page = SettingsPage.DNS,
                 searchText = buildList {
                     add(resolverLabel)
                     add(resolverHint)
@@ -1040,6 +1164,30 @@ fun SettingsScreen(
         )
 
         // --- logs -------------------------------------------------------------
+
+        val powerLabel = stringResource(R.string.power_mode_title)
+        val powerHint = stringResource(powerMode.summaryRes) + "\n" + stringResource(powerMode.batteryNoteRes)
+        add(
+            SettingsRow(SettingsPage.LOGS, listOf(powerLabel, powerHint)) {
+                DetourStepperRow(
+                    label = powerLabel,
+                    value = stringResource(powerMode.titleRes),
+                    hint = powerHint,
+                    onDecrease = {
+                        val modes = PowerMode.entries
+                        val next = modes[(modes.indexOf(powerMode) - 1 + modes.size) % modes.size]
+                        powerMode = next
+                        PowerStore.set(context, next)
+                    },
+                    onIncrease = {
+                        val modes = PowerMode.entries
+                        val next = modes[(modes.indexOf(powerMode) + 1) % modes.size]
+                        powerMode = next
+                        PowerStore.set(context, next)
+                    },
+                )
+            },
+        )
 
         val statsLabel = stringResource(R.string.settings_stats_interval)
         add(
@@ -1904,6 +2052,49 @@ fun SettingsScreen(
         )
     }
 
+    if (showSplitDialog) {
+        SplitTunnelDialog(
+            initialMode = splitMode,
+            initialPackages = splitPackages,
+            onDismiss = { showSplitDialog = false },
+            onApply = { mode, packages ->
+                SplitTunnelStore.save(context, mode, packages)
+                splitMode = mode
+                splitPackages = packages
+                showSplitDialog = false
+                // Package lists are fixed when the interface is established. A
+                // running VPN therefore has to reconnect; proxy/root do not use
+                // this routing and are left alone.
+                if (status.phase == KernelState.Phase.ON && status.mode == KernelState.Mode.VPN) {
+                    context.startService(DetourVpnService.restartIntent(context, status.mode))
+                    Toast.makeText(
+                        context,
+                        resources.getString(R.string.split_tunnel_reconnecting),
+                        Toast.LENGTH_SHORT,
+                    ).show()
+                } else {
+                    Toast.makeText(
+                        context,
+                        resources.getString(R.string.split_tunnel_saved),
+                        Toast.LENGTH_SHORT,
+                    ).show()
+                }
+            },
+        )
+    }
+
+    if (showDiagnosisDialog) {
+        DiagnosisDialog(onDismiss = { showDiagnosisDialog = false })
+    }
+
+    if (showSceneAutomation) {
+        SceneAutomationDialog(onDismiss = {
+            showSceneAutomation = false
+            automationCount = SceneAutomationStore.read(context).enabled.size
+            powerMode = PowerStore.get(context)
+        })
+    }
+
     if (showAddSource) {
         AddRuleSourceDialog(
             onDismiss = { showAddSource = false },
@@ -2493,9 +2684,11 @@ private fun OptimiseRow() {
     val summary = remember(progress) { Optimise.summary(context) }
     val measuredAt = remember(progress) { Optimise.measuredAt(context) }
     val running = progress
+    val offline = Prefs.of(context).offline
     DetourActionRow(
         label = stringResource(R.string.rules_optimise),
         hint = when {
+            offline -> stringResource(R.string.rules_optimise_offline)
             running != null ->
                 stringResource(R.string.rules_optimise_running, running.done, running.total)
             measuredAt == 0L -> stringResource(R.string.rules_optimise_hint)
@@ -2510,7 +2703,8 @@ private fun OptimiseRow() {
             if (running != null) R.string.rules_optimise_cancel else R.string.rules_optimise_action,
         ),
         onAction = {
-            if (running != null) Optimise.cancel() else Optimise.start(context)
+            if (running != null) Optimise.cancel()
+            else if (!Prefs.of(context).offline) Optimise.start(context)
         },
     )
 }

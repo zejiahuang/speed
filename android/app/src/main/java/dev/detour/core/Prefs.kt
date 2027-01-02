@@ -159,6 +159,10 @@ class Prefs internal constructor(private val store: SharedPreferences) {
     var autoConnect by mutableStateOf(store.getBoolean(KEY_AUTO_CONNECT, false))
         private set
 
+    /** Rebuild a running VPN tunnel after the underlying network changes. */
+    var autoRecoverNetwork by mutableStateOf(store.getBoolean(KEY_AUTO_RECOVER_NETWORK, true))
+        private set
+
     /**
      * Where the app fetches the update "version manifest" — a small JSON
      * document describing the newest published build.
@@ -1333,6 +1337,7 @@ class Prefs internal constructor(private val store: SharedPreferences) {
     fun updateRefreshHours(value: Int) { refreshHours = value; edit { putInt(KEY_REFRESH_HOURS, value) } }
     fun updateOffline(value: Boolean) { offline = value; edit { putBoolean(KEY_OFFLINE, value) } }
     fun updateAutoConnect(value: Boolean) { autoConnect = value; edit { putBoolean(KEY_AUTO_CONNECT, value) } }
+    fun updateAutoRecoverNetwork(value: Boolean) { autoRecoverNetwork = value; edit { putBoolean(KEY_AUTO_RECOVER_NETWORK, value) } }
     fun updateUpdateUrl(value: String) { updateUrl = value.trim(); edit { putString(KEY_UPDATE_URL, updateUrl) } }
     fun updateAutoCheckUpdate(value: Boolean) { autoCheckUpdate = value; edit { putBoolean(KEY_AUTO_CHECK_UPDATE, value) } }
     fun updateUpdateChannel(value: String) {
@@ -2012,7 +2017,8 @@ class Prefs internal constructor(private val store: SharedPreferences) {
         private const val KEY_CONFIRM_DISCONNECT = "confirm_disconnect"
     private const val KEY_MODE = "mode"
     private const val KEY_ROOT_CONSENT = "root_consent"
-    private const val KEY_AUTO_CONNECT = "auto_connect"
+        private const val KEY_AUTO_CONNECT = "auto_connect"
+        private const val KEY_AUTO_RECOVER_NETWORK = "auto_recover_network"
 
     /**
      * The update channel that follows stable releases only; see `updateChannel`.
