@@ -10,7 +10,7 @@ package dev.detour.core
  * which site was visited or which server IPs were tried.
  */
 object FlightReport {
-    fun redacted(flight: ConnectionFlight): String = buildString {
+    fun redacted(flight: Kernel.ConnectionFlight): String = buildString {
         appendLine("Detour connection flight (redacted)")
         appendLine("id=${flight.id}")
         appendLine("opened_ms=${flight.openedMs}")

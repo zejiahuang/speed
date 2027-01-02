@@ -7,7 +7,7 @@ import org.junit.Test
 class FlightReportTest {
     @Test
     fun redactedExportKeepsDiagnosisButRemovesVisitedHostAndAddresses() {
-        val flight = ConnectionFlight(
+        val flight = Kernel.ConnectionFlight(
             id = 7,
             openedMs = 100,
             durationMs = 420,
@@ -24,9 +24,9 @@ class FlightReportTest {
             bytesDown = 4096,
             outcome = "sent_no_response",
             events = listOf(
-                FlightEvent(0, "opened", "rule", "203.0.113.9", null),
-                FlightEvent(35, "dial", "proxied", "198.51.100.8", "backup"),
-                FlightEvent(420, "closed", "sent_no_response", "198.51.100.8", "backup"),
+                Kernel.FlightEvent(0, "opened", "rule", "203.0.113.9", null),
+                Kernel.FlightEvent(35, "dial", "proxied", "198.51.100.8", "backup"),
+                Kernel.FlightEvent(420, "closed", "sent_no_response", "198.51.100.8", "backup"),
             ),
             eventsTruncated = false,
         )
