@@ -698,7 +698,7 @@ pub(crate) fn apply_settings(mut config: StackConfig, json: &str) -> StackConfig
                 .and_then(|v| v.as_str())
                 .and_then(|raw| raw.parse::<SocketAddr>().ok());
             match (kind, address) {
-                (Some(kind), Ok(address)) => backups.push(ProxyConfig {
+                (Some(kind), Some(address)) => backups.push(ProxyConfig {
                     kind,
                     address,
                     username: entry.get("username").and_then(|v| v.as_str()).map(str::to_string),
