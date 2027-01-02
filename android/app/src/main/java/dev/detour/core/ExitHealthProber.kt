@@ -7,13 +7,20 @@ import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import java.io.DataInputStream
 import java.io.IOException
+import java.net.ConnectException
 import java.net.InetSocketAddress
+import java.net.NoRouteToHostException
 import java.net.Socket
+import java.net.SocketTimeoutException
+import java.net.UnknownHostException
 import java.util.Base64
 
 /**
@@ -28,6 +35,77 @@ internal data class ExitProbeTarget(
     val username: String,
     val password: String,
 )
+
+/** A credential-free result for one active handshake probe. */
+internal data class ExitProbeObservation(
+    val healthy: Boolean,
+    val latencyMs: Long,
+    val failure: String?,
+)
+
+/**
+ * The latest active-probe result for one native exit index. This is UI
+ * telemetry only: the native circuit breaker remains the routing authority.
+ */
+internal data class ExitProbeStatus(
+    val index: Int,
+    val healthy: Boolean,
+    val checkedAtMs: Long,
+    val latencyMs: Long,
+    val failure: String? = null,
+)
+
+/**
+ * Session-scoped storage for live probe telemetry. Starting or finishing a
+ * sweep session invalidates older results, so a late probe from a canceled
+ * tunnel or an older plan cannot relabel the current exit at the same index.
+ */
+internal class ExitProbeRegistry {
+    private val lock = Any()
+    private var generation = 0L
+    private val mutableStatuses = MutableStateFlow<Map<Int, ExitProbeStatus>>(emptyMap())
+    val statuses: StateFlow<Map<Int, ExitProbeStatus>> = mutableStatuses.asStateFlow()
+
+    fun begin(): Long = synchronized(lock) {
+        generation += 1
+        mutableStatuses.value = emptyMap()
+        generation
+    }
+
+    fun publish(session: Long, status: ExitProbeStatus): Boolean = synchronized(lock) {
+        if (session != generation) return@synchronized false
+        mutableStatuses.value = mutableStatuses.value + (status.index to status)
+        true
+    }
+
+    /** Drop old plan results without invalidating probes still running in this session. */
+    fun clear(session: Long) {
+        synchronized(lock) {
+            if (session == generation) mutableStatuses.value = emptyMap()
+        }
+    }
+
+    /** The tunnel loop has ended; reject any late completion from this session. */
+    fun finish(session: Long) {
+        synchronized(lock) {
+            if (session == generation) {
+                generation += 1
+                mutableStatuses.value = emptyMap()
+            }
+        }
+    }
+}
+
+/** Map probe failures to stable UI codes without retaining exception text or endpoints. */
+internal fun exitProbeFailureCode(error: Throwable): String = when (error) {
+    is SocketTimeoutException -> "timeout"
+    is UnknownHostException -> "dns_failed"
+    is NoRouteToHostException -> "unreachable"
+    is ConnectException -> "connect_failed"
+    is SecurityException -> "protect_failed"
+    is IOException -> "io_failed"
+    else -> "probe_failed"
+}
 
 private val recognizedExitKinds = setOf(
     Prefs.PROXY_KIND_SOCKS5,
@@ -200,41 +278,75 @@ internal object ExitHealthProber {
     const val PROBE_HOST = "example.com"
     const val PROBE_PORT = 443
 
+    private val registry = ExitProbeRegistry()
+    val statuses: StateFlow<Map<Int, ExitProbeStatus>> = registry.statuses
+
     suspend fun run(vpn: VpnService, prefs: Prefs, engine: Kernel.Engine) {
-        while (currentCoroutineContext().isActive) {
-            val targets = exitProbeTargets(
-                active = prefs.upstreamProxyActive,
-                primaryKind = prefs.upstreamProxyKind,
-                primaryAddress = prefs.upstreamProxyAddress,
-                primaryUsername = prefs.upstreamProxyUsername,
-                primaryPassword = prefs.upstreamProxyPassword,
-                backups = prefs.upstreamBackups,
-            )
-            if (targets.isNotEmpty() && engine.isOpen) {
-                val gate = Semaphore(MAX_CONCURRENT)
-                coroutineScope {
-                    targets.map { target ->
-                        async(Dispatchers.IO) {
-                            gate.withPermit {
-                                val healthy = probe(vpn, target)
-                                // A closed engine silently refuses the hint. A
-                                // canceled sweep must not report into a new engine.
-                                if (engine.isOpen) engine.noteExitProbe(target.index, healthy)
-                            }
-                        }
-                    }.awaitAll()
+        val session = registry.begin()
+        var lastPlan: List<ExitProbeTarget>? = null
+        try {
+            while (currentCoroutineContext().isActive) {
+                val targets = exitProbeTargets(
+                    active = prefs.upstreamProxyActive,
+                    primaryKind = prefs.upstreamProxyKind,
+                    primaryAddress = prefs.upstreamProxyAddress,
+                    primaryUsername = prefs.upstreamProxyUsername,
+                    primaryPassword = prefs.upstreamProxyPassword,
+                    backups = prefs.upstreamBackups,
+                )
+                if (targets != lastPlan) {
+                    // Endpoint, credentials or ordering changed. Results for the
+                    // previous plan must not be shown against its replacement.
+                    lastPlan = targets
+                    registry.clear(session)
                 }
+                if (targets.isNotEmpty() && engine.isOpen) {
+                    val gate = Semaphore(MAX_CONCURRENT)
+                    coroutineScope {
+                        targets.map { target ->
+                            async(Dispatchers.IO) {
+                                gate.withPermit {
+                                    val observation = probe(vpn, target)
+                                    // A closed engine silently refuses the hint. A
+                                    // canceled sweep must not report into a new engine.
+                                    if (currentCoroutineContext().isActive &&
+                                        engine.isOpen &&
+                                        engine.noteExitProbe(target.index, observation.healthy)
+                                    ) {
+                                        registry.publish(
+                                            session,
+                                            ExitProbeStatus(
+                                                index = target.index,
+                                                healthy = observation.healthy,
+                                                checkedAtMs = System.currentTimeMillis(),
+                                                latencyMs = observation.latencyMs,
+                                                failure = observation.failure,
+                                            ),
+                                        )
+                                    }
+                                }
+                            }
+                        }.awaitAll()
+                    }
+                } else if (!engine.isOpen) {
+                    registry.clear(session)
+                }
+                // Disabled proxies sleep without touching the network. A live sweep
+                // is followed by a full interval before the next one.
+                delay(if (targets.isEmpty()) 5_000L else SWEEP_INTERVAL_MS)
             }
-            // Disabled proxies sleep without touching the network. A live sweep
-            // is followed by a full interval before the next one.
-            delay(if (targets.isEmpty()) 5_000L else SWEEP_INTERVAL_MS)
+        } finally {
+            registry.finish(session)
         }
     }
 
-    internal fun probe(vpn: VpnService, target: ExitProbeTarget): Boolean {
+    internal fun probe(vpn: VpnService, target: ExitProbeTarget): ExitProbeObservation {
         val socket = Socket()
+        val startedAt = System.nanoTime()
         return try {
-            if (!vpn.protect(socket)) return false
+            if (!vpn.protect(socket)) {
+                return ExitProbeObservation(false, elapsedMillis(startedAt), "protect_failed")
+            }
             socket.soTimeout = PROBE_TIMEOUT_MS
             socket.connect(
                 InetSocketAddress.createUnresolved(target.host, target.port),
@@ -248,11 +360,18 @@ internal object ExitHealthProber {
                 target.username,
                 target.password,
             )
-            ExitProbeHandshake.negotiate(socket, check)
-        } catch (_: Exception) {
-            false
+            if (ExitProbeHandshake.negotiate(socket, check)) {
+                ExitProbeObservation(true, elapsedMillis(startedAt), null)
+            } else {
+                ExitProbeObservation(false, elapsedMillis(startedAt), "rejected")
+            }
+        } catch (error: Exception) {
+            ExitProbeObservation(false, elapsedMillis(startedAt), exitProbeFailureCode(error))
         } finally {
             runCatching { socket.close() }
         }
     }
+
+    private fun elapsedMillis(startedAt: Long): Long =
+        ((System.nanoTime() - startedAt) / 1_000_000L).coerceAtLeast(0L)
 }

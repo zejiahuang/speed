@@ -22,6 +22,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import dev.detour.R
+import dev.detour.core.ExitHealthProber
 import dev.detour.core.Kernel
 import dev.detour.core.KernelState
 import dev.detour.core.Prefs
@@ -46,12 +47,15 @@ fun EgressStatusCard(modifier: Modifier = Modifier) {
     val strict = prefs.strictTunnel
     val status by KernelState.status.collectAsState()
     val kernelStats by KernelState.stats.collectAsState()
+    val probeStatuses by ExitHealthProber.statuses.collectAsState()
     var stats by remember { mutableStateOf<Kernel.IpStats?>(null) }
+    var nowMs by remember { mutableStateOf(System.currentTimeMillis()) }
     var systemVpnPosture by remember { mutableStateOf(SystemVpnGuard.read(context)) }
     var selectedFlightId by remember { mutableStateOf<Long?>(null) }
     LaunchedEffect(Unit) {
         while (true) {
             stats = KernelState.ipStats?.invoke()
+            nowMs = System.currentTimeMillis()
             systemVpnPosture = SystemVpnGuard.read(context)
             delay(1_000L)
         }
@@ -210,6 +214,45 @@ fun EgressStatusCard(modifier: Modifier = Modifier) {
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     }
+                    val probe = probeStatuses[exit.index]
+                    if (probe == null) {
+                        Text(
+                            text = stringResource(R.string.egress_probe_waiting),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    } else {
+                        val probeText = if (probe.healthy) {
+                            stringResource(R.string.egress_probe_ok, probe.latencyMs)
+                        } else {
+                            stringResource(
+                                R.string.egress_probe_failed,
+                                exitProbeFailureLabel(probe.failure),
+                                probe.latencyMs,
+                            )
+                        }
+                        Text(
+                            text = probeText,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = if (probe.healthy) {
+                                MaterialTheme.colorScheme.onSurfaceVariant
+                            } else {
+                                MaterialTheme.colorScheme.error
+                            },
+                        )
+                        val ageSeconds = ((nowMs - probe.checkedAtMs).coerceAtLeast(0L) / 1000L)
+                            .coerceAtMost(Int.MAX_VALUE.toLong())
+                            .toInt()
+                        Text(
+                            text = if (ageSeconds == 0) {
+                                stringResource(R.string.egress_probe_age_now)
+                            } else {
+                                stringResource(R.string.egress_probe_age_seconds, ageSeconds)
+                            },
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
                 }
             }
             if (events.isNotEmpty()) {
@@ -336,6 +379,20 @@ private fun flightOutcomeLabel(outcome: String): String = when (outcome) {
     "closed_early" -> stringResource(R.string.flight_closed_early)
     else -> outcome
 }
+
+@Composable
+private fun exitProbeFailureLabel(code: String?): String = stringResource(
+    when (code) {
+        "protect_failed" -> R.string.egress_probe_protect_failed
+        "timeout" -> R.string.egress_probe_timeout
+        "dns_failed" -> R.string.egress_probe_dns_failed
+        "unreachable" -> R.string.egress_probe_unreachable
+        "connect_failed" -> R.string.egress_probe_connect_failed
+        "io_failed" -> R.string.egress_probe_io_failed
+        "rejected" -> R.string.egress_probe_rejected
+        else -> R.string.egress_probe_unknown
+    },
+)
 
 @Composable
 private fun flightStageLabel(stage: String): String = when (stage) {

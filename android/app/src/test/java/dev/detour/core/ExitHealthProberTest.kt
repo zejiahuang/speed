@@ -5,15 +5,73 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.DataInputStream
+import java.io.IOException
 import java.net.InetAddress
 import java.net.InetSocketAddress
+import java.net.ConnectException
+import java.net.NoRouteToHostException
 import java.net.ServerSocket
 import java.net.Socket
+import java.net.SocketTimeoutException
+import java.net.UnknownHostException
 import java.util.Base64
 import java.util.concurrent.atomic.AtomicReference
 import kotlin.concurrent.thread
 
 class ExitHealthProberTest {
+    @Test
+    fun probeFailureCodesAreStableAndDoNotRetainExceptionText() {
+        val cases = listOf(
+            SocketTimeoutException("secret-timeout-detail") to "timeout",
+            UnknownHostException("secret-dns-detail") to "dns_failed",
+            NoRouteToHostException("secret-route-detail") to "unreachable",
+            ConnectException("secret-connect-detail") to "connect_failed",
+            SecurityException("secret-protect-detail") to "protect_failed",
+            IOException("secret-io-detail") to "io_failed",
+            IllegalStateException("secret-other-detail") to "probe_failed",
+        )
+        cases.forEach { (error, expected) ->
+            val code = exitProbeFailureCode(error)
+            assertEquals(expected, code)
+            assertFalse(code.contains("secret"))
+        }
+    }
+
+    @Test
+    fun probeRegistryPublishesPerExitAndInvalidatesOldSessions() {
+        val registry = ExitProbeRegistry()
+        val first = registry.begin()
+        assertTrue(registry.statuses.value.isEmpty())
+        assertTrue(registry.publish(first, ExitProbeStatus(0, true, 1_000L, 42L)))
+        assertTrue(registry.publish(first, ExitProbeStatus(1, false, 1_010L, 3_500L, "timeout")))
+        assertEquals(setOf(0, 1), registry.statuses.value.keys)
+        assertEquals(42L, registry.statuses.value.getValue(0).latencyMs)
+        assertEquals("timeout", registry.statuses.value.getValue(1).failure)
+
+        // A fresh result replaces only its own exit.
+        assertTrue(registry.publish(first, ExitProbeStatus(0, false, 2_000L, 17L, "rejected")))
+        assertEquals("rejected", registry.statuses.value.getValue(0).failure)
+        assertEquals("timeout", registry.statuses.value.getValue(1).failure)
+
+        // A plan change clears visible results without ending this sweep session.
+        registry.clear(first)
+        assertTrue(registry.statuses.value.isEmpty())
+        assertTrue(registry.publish(first, ExitProbeStatus(0, true, 3_000L, 25L)))
+        registry.finish(first)
+        assertTrue(registry.statuses.value.isEmpty())
+        assertFalse(registry.publish(first, ExitProbeStatus(0, true, 4_000L, 20L)))
+
+        val second = registry.begin()
+        assertTrue(second > first)
+        assertFalse(registry.publish(first, ExitProbeStatus(0, true, 4_000L, 20L)))
+        assertTrue(registry.publish(second, ExitProbeStatus(2, true, 5_000L, 33L)))
+        // A canceled older session finishing late must not clear its replacement.
+        registry.finish(first)
+        assertEquals(33L, registry.statuses.value.getValue(2).latencyMs)
+        registry.finish(second)
+        assertTrue(registry.statuses.value.isEmpty())
+    }
+
     @Test
     fun planMatchesNativeOrderingAndSkipsDisabledOrInvalidExits() {
         val backups = listOf(
