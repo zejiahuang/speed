@@ -32,10 +32,12 @@ class NetworkRecoveryTest {
     }
 
     @Test fun consecutiveRecoveriesBackOffExponentiallyAndCap() {
+        // One rebuild already made: the next gap is 10 seconds.
         assertTrue(mayRestart(KernelState.Phase.ON, KernelState.Mode.VPN, true, 20_000L, 30_000L, 1))
-        assertFalse(mayRestart(KernelState.Phase.ON, KernelState.Mode.VPN, true, 20_000L, 39_999L, 1))
-        assertFalse(mayRestart(KernelState.Phase.ON, KernelState.Mode.VPN, true, 20_000L, 59_999L, 2))
-        assertTrue(mayRestart(KernelState.Phase.ON, KernelState.Mode.VPN, true, 20_000L, 60_000L, 2))
+        assertFalse(mayRestart(KernelState.Phase.ON, KernelState.Mode.VPN, true, 20_000L, 29_999L, 1))
+        // Two rebuilds: 20 seconds; a third failure must wait for the full gap.
+        assertFalse(mayRestart(KernelState.Phase.ON, KernelState.Mode.VPN, true, 20_000L, 39_999L, 2))
+        assertTrue(mayRestart(KernelState.Phase.ON, KernelState.Mode.VPN, true, 20_000L, 40_000L, 2))
         assertEquals(300_000L, NetworkRecoveryPolicy.restartIntervalMillis(20))
     }
 
