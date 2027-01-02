@@ -103,9 +103,11 @@ impl Discovery {
         }
 
         let mut started = Vec::new();
-        for (slot_index, slot) in self.slots.iter().enumerate() {
+        for slot_index in 0..self.slots.len() {
+            let slot = &self.slots[slot_index];
             for qtype in [TYPE_A, TYPE_AAAA] {
-                let id = self.take_id();
+                let id = self.next_id;
+                self.next_id = self.next_id.wrapping_add(1);
                 let Ok(query) = Message::encode_query(&domain, qtype, id) else {
                     continue;
                 };
@@ -195,11 +197,6 @@ impl Discovery {
         self.jobs.len()
     }
 
-    fn take_id(&mut self) -> u16 {
-        let id = self.next_id;
-        self.next_id = self.next_id.wrapping_add(1);
-        id
-    }
 }
 
 impl Default for Discovery {
