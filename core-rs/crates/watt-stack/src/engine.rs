@@ -193,6 +193,18 @@ impl<D: PacketDevice> Engine<D> {
         self.tcp.verdicts().snapshot()
     }
 
+    /// Measured address health for one domain: origins, TTLs, real-dial
+    /// success rate and latency, cooldown state and why each candidate is or is
+    /// not currently preferred. `None` means the domain was never admitted.
+    pub fn candidate_snapshot(&self, host: &str) -> Option<crate::healing::DomainSnapshot> {
+        self.tcp.candidate_snapshot(host, Instant::now())
+    }
+
+    /// Number of domains currently held by the bounded self-healing pool.
+    pub fn healing_domain_count(&self) -> usize {
+        self.tcp.healing_domains()
+    }
+
     /// Swap in a freshly downloaded rule set.
     ///
     /// Open flows are untouched: they already hold the addresses they were
