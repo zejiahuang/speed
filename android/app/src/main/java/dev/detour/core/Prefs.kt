@@ -697,6 +697,17 @@ class Prefs internal constructor(private val store: SharedPreferences) {
      */
     val upstreamProxyActive: Boolean get() = upstreamProxyEnabled && upstreamProxyConfigured
 
+    /**
+     * Default-deny mode for public traffic. Unlike [upstreamProxyEnabled] this
+     * is always sent to the kernel, even when no exit is configured or enabled:
+     * a missing exit must block protected traffic, never silently disable the
+     * protection and direct-dial. UDP/QUIC has no upstream transport here and
+     * is refused for public destinations; local rewrites and local rule DNS
+     * answers remain available. Off by default.
+     */
+    var strictTunnel by mutableStateOf(store.getBoolean(KEY_STRICT_TUNNEL, false))
+        private set
+
     // --- the upstream resolver -------------------------------------------------
     //
     // A different question from the exit above, and deliberately a separate one.
@@ -888,6 +899,9 @@ class Prefs internal constructor(private val store: SharedPreferences) {
         append(",\"failure_cooldown_seconds\":").append(failureCooldownSeconds)
         // Whether the kernel resolves the rules' dial names itself.
         append(",\"dial_names\":").append(dialNames)
+        // Always present, including when the exit below is absent or disabled:
+        // strict mode fails closed rather than evaporating with its upstream.
+        append(",\"strict_tunnel\":").append(strictTunnel)
         // The upstream exit, and **only while it is in use**. The document is what
         // the kernel acts on, so "switched off" has to mean the keys are absent
         // rather than a flag the kernel would have to learn about: a key that is
@@ -1426,6 +1440,11 @@ class Prefs internal constructor(private val store: SharedPreferences) {
         edit { putBoolean(KEY_UPSTREAM_PROXY_ENABLED, value) }
     }
 
+    fun updateStrictTunnel(value: Boolean) {
+        strictTunnel = value
+        edit { putBoolean(KEY_STRICT_TUNNEL, value) }
+    }
+
     fun addUpstreamBackup() {
         if (upstreamBackups.size >= MAX_BACKUP_EXITS) return
         upstreamBackups = upstreamBackups + BackupExit()
@@ -1618,6 +1637,7 @@ class Prefs internal constructor(private val store: SharedPreferences) {
         updateUpstreamProxyUsername("")
         updateUpstreamProxyPassword("")
         updateUpstreamProxyEnabled(false)
+        updateStrictTunnel(false)
         // The upstream resolver goes back to the built-in DoH preset, which is
         // what a fresh install starts on. Written in one call so a restore
         // cannot leave a named URL behind with no address to reach it by.
@@ -1701,6 +1721,7 @@ class Prefs internal constructor(private val store: SharedPreferences) {
         private const val KEY_UPSTREAM_PROXY_PASSWORD = "upstream_proxy_password"
         private const val KEY_UPSTREAM_PROXY_ENABLED = "upstream_proxy_enabled"
         private const val KEY_UPSTREAM_BACKUPS = "upstream_backups"
+        private const val KEY_STRICT_TUNNEL = "strict_tunnel"
 
         // The upstream resolver. Two keys and no switch: choosing a resolver is
         // turning it on, which is the whole difference from the exit above.

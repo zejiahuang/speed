@@ -74,6 +74,7 @@ pub fn parse(raw: &str) -> Result<(RuleDocument, HostsStats)> {
     // rule compiler downstream is what tells them apart.
     let mut sections: Vec<(String, BTreeMap<String, Vec<String>>)> =
         vec![(String::new(), BTreeMap::new())];
+    let mut watt = None;
 
     for line in raw.lines() {
         let line = line.trim_end();
@@ -92,6 +93,10 @@ pub fn parse(raw: &str) -> Result<(RuleDocument, HostsStats)> {
                 meta.version = version.trim().to_string();
             } else if let Some(updated) = rest.strip_prefix("上游更新时间:") {
                 meta.update_time = Some(updated.trim().to_string());
+            } else if let Some(json) = rest.strip_prefix("detour-watt-policy-v1 ") {
+                let policy: crate::WattPolicy = serde_json::from_str(json)?;
+                policy.validate().map_err(crate::RuleError::InvalidPolicy)?;
+                watt = Some(policy);
             }
             continue;
         }
@@ -219,6 +224,7 @@ pub fn parse(raw: &str) -> Result<(RuleDocument, HostsStats)> {
             meta,
             groups,
             filtered: Vec::new(),
+            watt,
         },
         stats,
     ))

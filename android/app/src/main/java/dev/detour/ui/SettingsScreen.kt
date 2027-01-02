@@ -1040,9 +1040,6 @@ fun SettingsScreen(
                         checked = prefs.upstreamProxyEnabled,
                         onChange = { prefs.updateUpstreamProxyEnabled(it) },
                     )
-                    EgressStatusCard(
-                        modifier = Modifier.padding(horizontal = spacing.lg, vertical = spacing.sm),
-                    )
                     Text(
                         stringResource(R.string.settings_upstream_backup_title),
                         modifier = Modifier.padding(horizontal = spacing.lg, vertical = spacing.xs),
@@ -1144,6 +1141,29 @@ fun SettingsScreen(
                         }
                     }
                 }
+            },
+        )
+
+        // Strict tunnel is a separate row from the exit configuration: it stays
+        // visible (and fails closed) when the endpoint is cleared or disabled.
+        val strictLabel = stringResource(R.string.strict_toggle_label)
+        val strictHint = stringResource(R.string.strict_toggle_hint)
+        val egressTitle = stringResource(R.string.egress_title)
+        add(
+            SettingsRow(
+                page = SettingsPage.CONNECTION,
+                searchText = listOf(strictLabel, strictHint, egressTitle),
+                modes = VPN_ONLY,
+            ) {
+                DetourToggleRow(
+                    label = strictLabel,
+                    hint = strictHint,
+                    checked = prefs.strictTunnel,
+                    onChange = { prefs.updateStrictTunnel(it) },
+                )
+                EgressStatusCard(
+                    modifier = Modifier.padding(horizontal = spacing.lg, vertical = spacing.sm),
+                )
             },
         )
 

@@ -1,23 +1,32 @@
-# Watt Toolkit accelerator snapshot, generated from the official public API.
-# Source: https://api.steampp.net/accelerator/projectgroups (Local destinations only).
-# <dial name> <TAB> <original domain>; see tools/make-watt-rules.py.
-# 144 rules; URL-path rules, redirects and TLS bypasses are not copied.
+# Generated from the public Watt accelerator project list. Do not edit by hand.
+# Hosts lines are the coarse fallback. The policy directive is interpreted only by root-mode HTTP/TLS interception.
+# 175 host rows, 57 root-mode HTTP policy rules from 63 configured entries; skipped rules: claimed_by_earlier_rule=1, mixed_or_invalid_match=1, proxy_type_4=1, self_or_loop_upstream=3; skipped origins: claimed_by_earlier_rule=5, outside_match_domains=18; self/loop filtered: 3; redirect policies: 9; path-scoped policy rules: 3; policies carrying Watt IgnoreSSL provenance: 52; policies carrying Watt FakeServerName: 21; policies carrying Watt FakeUserAgent: 3
+# detour-watt-policy-v1 {"rules":[{"host_level":true,"hosts":["avatars.akamai.steamstatic.com","avatars.steamstatic.com","cdn.akamai.steamstatic.com","community.akamai.steamstatic.com","steamcdn-a.akamaihd.net","steamuserimages-a.akamaihd.net","store.akamai.steamstatic.com"],"id":"w0","insecure":true,"kind":"local","name":"Steam \u56fe\u7247","parent":null,"path_prefix":"","port":443,"sni":null,"upstream":"steamimage.rmbgame.net","url_patterns":[],"user_agent":null},{"host_level":true,"hosts":["community.steamstatic.com"],"id":"w1","insecure":true,"kind":"local","name":"Steam \u9759\u6001\u8d44\u6e90","parent":null,"path_prefix":"","port":443,"sni":null,"upstream":"steamstatic.rmbgame.net","url_patterns":[],"user_agent":null},{"host_level":true,"hosts":["media.steampowered.com"],"id":"w2","insecure":true,"kind":"local","name":"Steam \u66f4\u65b0","parent":null,"path_prefix":"","port":443,"sni":null,"upstream":"steammedia.rmbgame.net","url_patterns":[],"user_agent":null},{"host_level":true,"hosts":["steamcommunity.com","www.steamcommunity.com"],"id":"w3","insecure":false,"kind":"local","name":"Steam \u793e\u533a","parent":null,"path_prefix":"","port":443,"sni":"steamstore-a.akamaihd.net","upstream":"steamcommunity.rmbgame.net","url_patterns":[],"user_agent":"Chrome/150.0.6478.183; ${origin}"},{"host_level":false,"hosts":["steamcommunity.com"],"id":"w4","insecure":true,"kind":"local","name":"Steam \u8ba8\u8bba/\u7559\u8a00 (IPv6)","parent":3,"path_prefix":"","port":443,"sni":null,"upstream":"steamimage.rmbgame.net","url_patterns":["https://steamcommunity.com/*/discussions","https://steamcommunity.com/*/eventcomments","https://steamcommunity.com/*/tradingforum","https://steamcommunity.com/comment","https://steamcommunity.com/discussions","https://steamcommunity.com/eventcomments","https://steamcommunity.com/forum","https://steamcommunity.com/tradingforum"],"user_agent":null},{"host_level":false,"hosts":["steamcommunity.com"],"id":"w5","insecure":false,"kind":"local","name":"Steam \u793e\u533a(\u89e3\u9501\u8bbf\u95ee\u9650\u5236)","parent":3,"path_prefix":"","port":443,"sni":"officecdn-microsoft-com.akamaized.net","upstream":"steamuserimages-a.akamaihd.net.edgesuite.net","url_patterns":["https://steamcommunity.com/*/discussions/"],"user_agent":"${origin} Googlebot/2.1 (+http://www.google.com/bot.html)"},{"host_level":true,"hosts":["api.steampowered.com","checkout.steampowered.com","help.steampowered.com","login.steampowered.com","store.steampowered.com"],"id":"w6","insecure":false,"kind":"local","name":"Steam \u5546\u5e97","parent":null,"path_prefix":"","port":443,"sni":"steamstore-a.akamaihd.net","upstream":"steamstore.rmbgame.net","url_patterns":[],"user_agent":null},{"host_level":false,"hosts":["store.steampowered.com"],"id":"w7","insecure":true,"kind":"local","name":"Steam \u5546\u5e97(\u89e3\u9501\u8bbf\u95ee\u9650\u5236)","parent":6,"path_prefix":"","port":443,"sni":null,"upstream":"steamstore.rmbgame.net","url_patterns":["https://store.steampowered.com/agecheck/*","https://store.steampowered.com/app/*"],"user_agent":"${origin} Googlebot/2.1 (+http://www.google.com/bot.html)"},{"host_level":true,"hosts":["*.st.dl.eccdnx.com"],"id":"w8","insecure":false,"kind":"local","name":"Steam \u767d\u5c71\u4e91CDN \u4fee\u590d","parent":null,"path_prefix":"","port":443,"sni":"store.cdn.queniuqe.com","upstream":"store.cdn.queniuqe.com","url_patterns":[],"user_agent":null},{"host_level":true,"hosts":["irc-ws-r.chat.twitch.tv","irc-ws.chat.twitch.tv"],"id":"w9","insecure":true,"kind":"local","name":"Twitch \u76f4\u64ad\u804a\u5929","parent":null,"path_prefix":"","port":443,"sni":null,"upstream":"5a895ed07aed1b254ee21cd78958ae0b.steam302.xyz","url_patterns":[],"user_agent":null},{"host_level":true,"hosts":["passport.twitch.tv"],"id":"w10","insecure":true,"kind":"redirect","name":"Twitch \u767b\u5f55","parent":null,"path_prefix":"","port":443,"sni":"passttv.steam302.xyz","upstream":"passttv.steam302.xyz","url_patterns":[],"user_agent":null},{"host_level":true,"hosts":["assets.twitch.tv"],"id":"w11","insecure":true,"kind":"redirect","name":"Twitch Assets","parent":null,"path_prefix":"","port":443,"sni":"static.twitchcdn.net","upstream":"static.twitchcdn.net","url_patterns":[],"user_agent":null},{"host_level":true,"hosts":["clips-media-assets2.twitch.tv"],"id":"w12","insecure":true,"kind":"redirect","name":"Twitch Assets2","parent":null,"path_prefix":"","port":443,"sni":"d2xmjdvx03ij56.cloudfront.net","upstream":"d2xmjdvx03ij56.cloudfront.net","url_patterns":[],"user_agent":null},{"host_level":true,"hosts":["*.pdx01.abs.hls.ttvnw.net"],"id":"w13","insecure":true,"kind":"local","name":"Twitch \u76f4\u64ad\u6389\u5b9d","parent":null,"path_prefix":"","port":443,"sni":null,"upstream":"science-edge-external-prod-73889260.us-west-2.elb.amazonaws.com","url_patterns":[],"user_agent":null},{"host_level":true,"hosts":["id-cdn.twitch.tv"],"id":"w14","insecure":true,"kind":"redirect","name":"Twitch \u7b2c\u4e09\u65b9\u5173\u8054\u767b\u5f55 CDN","parent":null,"path_prefix":"","port":443,"sni":"idcdnttv.steam302.xyz","upstream":"idcdnttv.steam302.xyz","url_patterns":[],"user_agent":null},{"host_level":true,"hosts":["id.twitch.tv"],"id":"w15","insecure":true,"kind":"local","name":"Twitch \u7b2c\u4e09\u65b9\u5173\u8054\u767b\u5f55","parent":null,"path_prefix":"","port":443,"sni":"ttv","upstream":"2973c6ca0e111662ed293b57dbae9fbf.steam302.xyz","url_patterns":[],"user_agent":null},{"host_level":true,"hosts":["pubsub-edge.twitch.tv"],"id":"w16","insecure":true,"kind":"local","name":"Twitch \u6389\u5b9d\u670d\u52a1","parent":null,"path_prefix":"","port":443,"sni":null,"upstream":"890c88446f94f25bd32a3f1e0df6c120.steam302.xyz","url_patterns":[],"user_agent":null},{"host_level":true,"hosts":["music.twitch.tv","supervisor.ext-twitch.tv","vod-secure.twitch.tv"],"id":"w17","insecure":true,"kind":"local","name":"Twitch \u670d\u52a1","parent":null,"path_prefix":"","port":443,"sni":null,"upstream":"d12b3e89c9703p.cloudfront.net","url_patterns":[],"user_agent":null},{"host_level":true,"hosts":["spade.twitch.tv"],"id":"w18","insecure":true,"kind":"local","name":"Twitch Spade","parent":null,"path_prefix":"","port":443,"sni":null,"upstream":"science-edge-external-prod-73889260.us-west-2.elb.amazonaws.com","url_patterns":[],"user_agent":null},{"host_level":true,"hosts":["panels.twitch.tv"],"id":"w19","insecure":false,"kind":"local","name":"Twitch Panels\u56fe\u7247","parent":null,"path_prefix":"","port":443,"sni":"d1ut6fykkt3imt.cloudfront.net","upstream":"dfqzuzzcqflbd.cloudfront.net","url_patterns":[],"user_agent":null},{"host_level":true,"hosts":["*.twitch.tv","twitch.tv"],"id":"w20","insecure":true,"kind":"local","name":"Twitch \u76f4\u64ad\u7f51\u9875\u52a0\u8f7d","parent":null,"path_prefix":"","port":443,"sni":null,"upstream":"twitch.rmbgame.net","url_patterns":[],"user_agent":null},{"host_level":true,"hosts":["origin-a.akamaihd.net"],"id":"w21","insecure":true,"kind":"local","name":"Origin \u6e38\u620f\u4e0b\u8f7d","parent":null,"path_prefix":"","port":443,"sni":null,"upstream":"cctv4-lh.akamaihd.net","url_patterns":[],"user_agent":null},{"host_level":true,"hosts":["store.ubisoft.com"],"id":"w22","insecure":true,"kind":"local","name":"Uplay \u5546\u5e97","parent":null,"path_prefix":"","port":443,"sni":"@domain","upstream":"commcloud.prod-abbs-ubi-com.cc-ecdn.net.cdn.cloudflare.net","url_patterns":[],"user_agent":null},{"host_level":true,"hosts":["fonts.gstatic.com"],"id":"w23","insecure":true,"kind":"redirect","name":"fonts.gstatic.com","parent":null,"path_prefix":"","port":443,"sni":"gstatic.loli.net","upstream":"gstatic.loli.net","url_patterns":[],"user_agent":null},{"host_level":true,"hosts":["gravatar.com"],"id":"w24","insecure":true,"kind":"local","name":"Gravatar \u5934\u50cf","parent":null,"path_prefix":"","port":443,"sni":null,"upstream":"192.0.80.239","url_patterns":[],"user_agent":null},{"host_level":true,"hosts":["themes.googleusercontent.com"],"id":"w25","insecure":true,"kind":"redirect","name":"themes.googleusercontent.com","parent":null,"path_prefix":"","port":443,"sni":"themes.loli.net","upstream":"themes.loli.net","url_patterns":[],"user_agent":null},{"host_level":true,"hosts":["ajax.googleapis.com"],"id":"w26","insecure":true,"kind":"redirect","name":"ajax.googleapis.com","parent":null,"path_prefix":"","port":443,"sni":"ajax.proxy.ustclug.org","upstream":"ajax.proxy.ustclug.org","url_patterns":[],"user_agent":null},{"host_level":true,"hosts":["fonts.googleapis.com"],"id":"w27","insecure":true,"kind":"redirect","name":"fonts.googleapis.com","parent":null,"path_prefix":"","port":443,"sni":"fonts.font.im","upstream":"fonts.font.im","url_patterns":[],"user_agent":null},{"host_level":true,"hosts":["google.com"],"id":"w28","insecure":true,"kind":"redirect","name":"Google(Recaptcha) \u9a8c\u8bc1\u7801","parent":null,"path_prefix":"","port":443,"sni":"www.recaptcha.net","upstream":"www.recaptcha.net","url_patterns":[],"user_agent":null},{"host_level":true,"hosts":["hcaptcha.com"],"id":"w29","insecure":true,"kind":"local","name":"hCaptcha \u9a8c\u8bc1\u7801","parent":null,"path_prefix":"","port":443,"sni":"@domain","upstream":"cf.rmbgame.net","url_patterns":[],"user_agent":null},{"host_level":true,"hosts":["github.dev"],"id":"w30","insecure":true,"kind":"local","name":"Github Dev","parent":null,"path_prefix":"","port":443,"sni":null,"upstream":"20.43.185.14","url_patterns":[],"user_agent":null},{"host_level":true,"hosts":["api.github.com"],"id":"w31","insecure":true,"kind":"local","name":"Github Api","parent":null,"path_prefix":"","port":443,"sni":null,"upstream":"githubapi.rmbgame.net","url_patterns":[],"user_agent":null},{"host_level":true,"hosts":["github.githubassets.com","support-assets.githubassets.com"],"id":"w32","insecure":true,"kind":"local","name":"Github Assets","parent":null,"path_prefix":"","port":443,"sni":null,"upstream":"githubdocs.rmbgame.net","url_patterns":[],"user_agent":null},{"host_level":true,"hosts":["education.github.com"],"id":"w33","insecure":true,"kind":"local","name":"Github Education","parent":null,"path_prefix":"","port":443,"sni":null,"upstream":"educationgithub.rmbgame.net","url_patterns":[],"user_agent":null},{"host_level":true,"hosts":["*.githubusercontent.com","githubusercontent.com","raw.github.com"],"id":"w37","insecure":true,"kind":"local","name":"Github UserContent","parent":null,"path_prefix":"","port":443,"sni":"github","upstream":"23.235.37.133","url_patterns":[],"user_agent":null},{"host_level":true,"hosts":["pipelines.actions.githubusercontent.com"],"id":"w38","insecure":true,"kind":"local","name":"Github Pipelines Download","parent":34,"path_prefix":"","port":443,"sni":null,"upstream":"githubpipelines.rmbgame.net","url_patterns":[],"user_agent":null},{"host_level":true,"hosts":["gist.github.com","github.com","pages.github.com"],"id":"w39","insecure":true,"kind":"local","name":"Github \u7f51\u7ad9 (Git Push)","parent":null,"path_prefix":"","port":443,"sni":null,"upstream":"20.207.73.82","url_patterns":[],"user_agent":null},{"host_level":true,"hosts":["githubapp.com"],"id":"w40","insecure":true,"kind":"local","name":"Github App","parent":null,"path_prefix":"","port":443,"sni":null,"upstream":"140.82.112.29","url_patterns":[],"user_agent":null},{"host_level":true,"hosts":["hub.docker.com"],"id":"w41","insecure":true,"kind":"local","name":"Docker Hub","parent":null,"path_prefix":"","port":443,"sni":null,"upstream":"54.208.73.48","url_patterns":[],"user_agent":null},{"host_level":true,"hosts":["*.github.io","github.io"],"id":"w42","insecure":true,"kind":"local","name":"Github.io","parent":null,"path_prefix":"","port":443,"sni":null,"upstream":"185.199.110.153","url_patterns":[],"user_agent":null},{"host_level":true,"hosts":["*.fandom.com","fandom.com"],"id":"w43","insecure":true,"kind":"local","name":"Fandom","parent":null,"path_prefix":"","port":443,"sni":null,"upstream":"wikia.com","url_patterns":[],"user_agent":null},{"host_level":true,"hosts":["*.nexusmods.com","nexusmods.com"],"id":"w44","insecure":true,"kind":"local","name":"Nexusmods \u7f51\u7ad9","parent":null,"path_prefix":"","port":443,"sni":"@domain","upstream":"cf.rmbgame.net","url_patterns":[],"user_agent":null},{"host_level":true,"hosts":["files.nexus-cdn.com","premium-files.nexus-cdn.com","supporter-files.nexus-cdn.com"],"id":"w45","insecure":true,"kind":"local","name":"Nexusmods \u5927\u6587\u4ef6\u4e0b\u8f7d","parent":null,"path_prefix":"","port":443,"sni":"@domain","upstream":"89.187.185.168","url_patterns":[],"user_agent":null},{"host_level":true,"hosts":["skyapi.onedrive.live.com","storage.live.com"],"id":"w46","insecure":true,"kind":"local","name":"OneDrive \u670d\u52a1","parent":null,"path_prefix":"","port":443,"sni":"skyapi.onedrive.live.com","upstream":"apis.live.net","url_patterns":[],"user_agent":null},{"host_level":true,"hosts":["onedrive.live","onedrive.live.com"],"id":"w47","insecure":true,"kind":"local","name":"OneDrive","parent":null,"path_prefix":"","port":443,"sni":null,"upstream":"13.107.42.13","url_patterns":[],"user_agent":null},{"host_level":true,"hosts":["*.mega.co.nz","mega.co.nz"],"id":"w48","insecure":true,"kind":"local","name":"MEGA \u670d\u52a1","parent":null,"path_prefix":"","port":443,"sni":null,"upstream":"66.203.125.10","url_patterns":[],"user_agent":null},{"host_level":true,"hosts":["*.mega.io","g.static.mega.co.nz","mega.io"],"id":"w49","insecure":true,"kind":"local","name":"MEGA","parent":null,"path_prefix":"","port":443,"sni":null,"upstream":"66.203.124.37","url_patterns":[],"user_agent":null},{"host_level":true,"hosts":["*.mega.nz","mega.nz"],"id":"w50","insecure":true,"kind":"local","name":"MEGA","parent":null,"path_prefix":"","port":443,"sni":null,"upstream":"31.216.145.5","url_patterns":[],"user_agent":null},{"host_level":true,"hosts":["aem.dropbox.com"],"id":"w51","insecure":true,"kind":"local","name":"DropBox \u670d\u52a1","parent":null,"path_prefix":"","port":443,"sni":null,"upstream":"18.65.229.23","url_patterns":[],"user_agent":null},{"host_level":true,"hosts":["dropbox.com","www.dropbox.com"],"id":"w52","insecure":true,"kind":"local","name":"DropBox","parent":null,"path_prefix":"","port":443,"sni":null,"upstream":"162.125.248.18","url_patterns":[],"user_agent":null},{"host_level":true,"hosts":["*.dl.dropboxusercontent.com","dl.dropboxusercontent.com"],"id":"w53","insecure":true,"kind":"local","name":"DropBox \u4e0b\u8f7d\u670d\u52a1(\u4ec5\u7cfb\u7edf\u4ee3\u7406\u6a21\u5f0f)","parent":null,"path_prefix":"","port":443,"sni":null,"upstream":"162.125.81.15","url_patterns":[],"user_agent":null},{"host_level":true,"hosts":["*.pinimg.com","*.pinterest.com","*.pinterest.info","*.pinterest.jp","*.pinterest.kr","pinimg.com","pinterest.com","pinterest.info"],"id":"w54","insecure":true,"kind":"local","name":"Pinterest","parent":null,"path_prefix":"","port":443,"sni":null,"upstream":"pinterest.map.fastly.net","url_patterns":[],"user_agent":null},{"host_level":true,"hosts":["*.artstation.com","artstation.com"],"id":"w55","insecure":true,"kind":"local","name":"Artstation","parent":null,"path_prefix":"","port":443,"sni":null,"upstream":"artstation.rmbgame.net","url_patterns":[],"user_agent":null},{"host_level":true,"hosts":["*.imgur.com","imgur.com"],"id":"w56","insecure":true,"kind":"local","name":"Imgur \u56fe\u5e8a","parent":null,"path_prefix":"","port":443,"sni":null,"upstream":"imgur.rmbgame.net","url_patterns":[],"user_agent":null},{"host_level":true,"hosts":["*.vercel.app","vercel.app"],"id":"w57","insecure":true,"kind":"local","name":"vercel.app","parent":null,"path_prefix":"","port":443,"sni":null,"upstream":"76.76.21.164","url_patterns":[],"user_agent":null},{"host_level":true,"hosts":["in.appcenter.ms"],"id":"w58","insecure":true,"kind":"local","name":"in.appcenter.ms","parent":null,"path_prefix":"","port":443,"sni":null,"upstream":"in.mobile.azure.com","url_patterns":[],"user_agent":null},{"host_level":true,"hosts":["*.appcenter.ms","appcenter.ms"],"id":"w59","insecure":true,"kind":"local","name":"appcenter.ms","parent":null,"path_prefix":"","port":443,"sni":null,"upstream":"40.79.21.140","url_patterns":[],"user_agent":null}],"version":1}
 18.65.229.23	aem.dropbox.com
+ajax.proxy.ustclug.org	ajax.googleapis.com
 artstation.rmbgame.net	aleksi.artstation.com
 githubapi.rmbgame.net	api.github.com
 imgur.rmbgame.net	api.imgur.com
+steamstore.rmbgame.net	api.steampowered.com
 twitch.rmbgame.net	api.twitch.tv
 twitch.rmbgame.net	app.twitch.tv
 40.79.21.140	appcenter.ms
 artstation.rmbgame.net	aroll.artstation.com
 artstation.rmbgame.net	artstation.com
 twitch.rmbgame.net	assets.help.twitch.tv
+static.twitchcdn.net	assets.twitch.tv
 steamimage.rmbgame.net	avatars.akamai.steamstatic.com
+23.235.37.133	avatars.githubusercontent.com
 store.cdn.queniuqe.com	avatars.st.dl.eccdnx.com
 steamimage.rmbgame.net	avatars.steamstatic.com
+23.235.37.133	avatars0.githubusercontent.com
+23.235.37.133	avatars1.githubusercontent.com
+23.235.37.133	avatars2.githubusercontent.com
+23.235.37.133	avatars3.githubusercontent.com
 twitch.rmbgame.net	badges.twitch.tv
 imgur.rmbgame.net	blog.imgur.com
 twitch.rmbgame.net	blog.twitch.tv
+23.235.37.133	camo.githubusercontent.com
 artstation.rmbgame.net	cdn-learning.artstation.com
 steamimage.rmbgame.net	cdn.akamai.steamstatic.com
 artstation.rmbgame.net	cdn.artstation.com
@@ -25,9 +34,12 @@ artstation.rmbgame.net	cdna.artstation.com
 artstation.rmbgame.net	cdnb.artstation.com
 imgur.rmbgame.net	cellcow.imgur.com
 cf.rmbgame.net	cf-files.nexusmods.com
+steamstore.rmbgame.net	checkout.steampowered.com
 store.cdn.queniuqe.com	clan.st.dl.eccdnx.com
 twitch.rmbgame.net	client-event-reporter.twitch.tv
+d2xmjdvx03ij56.cloudfront.net	clips-media-assets2.twitch.tv
 twitch.rmbgame.net	clips.twitch.tv
+23.235.37.133	cloud.githubusercontent.com
 steamimage.rmbgame.net	community.akamai.steamstatic.com
 steamstatic.rmbgame.net	community.steamstatic.com
 twitch.rmbgame.net	countess.twitch.tv
@@ -43,24 +55,31 @@ educationgithub.rmbgame.net	education.github.com
 twitch.rmbgame.net	extension-files.twitch.tv
 wikia.com	fandom.com
 89.187.185.168	files.nexus-cdn.com
+fonts.font.im	fonts.googleapis.com
+gstatic.loli.net	fonts.gstatic.com
 imgur.rmbgame.net	fufufu23.imgur.com
 66.203.125.10	g.api.mega.co.nz
 66.203.125.10	g.cdn1.mega.co.nz
 twitch.rmbgame.net	gds-vhs-drops-campaign-images.twitch.tv
 20.207.73.82	gist.github.com
+23.235.37.133	github-releases.githubusercontent.com
 20.207.73.82	github.com
 20.43.185.14	github.dev
 githubdocs.rmbgame.net	github.githubassets.com
 185.199.110.153	github.io
 140.82.112.29	githubapp.com
+23.235.37.133	githubusercontent.com
+www.recaptcha.net	google.com
 twitch.rmbgame.net	gql.twitch.tv
 192.0.80.239	gravatar.com
 cf.rmbgame.net	hcaptcha.com
+steamstore.rmbgame.net	help.steampowered.com
 twitch.rmbgame.net	help.twitch.tv
 54.208.73.48	hub.docker.com
 imgur.rmbgame.net	i.imgur.com
 pinterest.map.fastly.net	i.pinimg.com
 imgur.rmbgame.net	i.stack.imgur.com
+idcdnttv.steam302.xyz	id-cdn.twitch.tv
 2973c6ca0e111662ed293b57dbae9fbf.steam302.xyz	id.twitch.tv
 imgur.rmbgame.net	imgur.com
 in.mobile.azure.com	in.appcenter.ms
@@ -68,6 +87,7 @@ twitch.rmbgame.net	inspector.twitch.tv
 5a895ed07aed1b254ee21cd78958ae0b.steam302.xyz	irc-ws-r.chat.twitch.tv
 5a895ed07aed1b254ee21cd78958ae0b.steam302.xyz	irc-ws.chat.twitch.tv
 twitch.rmbgame.net	link.twitch.tv
+steamstore.rmbgame.net	login.steampowered.com
 imgur.rmbgame.net	m.imgur.com
 twitch.rmbgame.net	m.twitch.tv
 artstation.rmbgame.net	magazine.artstation.com
@@ -78,20 +98,26 @@ steammedia.rmbgame.net	media.steampowered.com
 31.216.145.5	mega.nz
 d12b3e89c9703p.cloudfront.net	music.twitch.tv
 cf.rmbgame.net	nexusmods.com
+23.235.37.133	objects.githubusercontent.com
 13.107.42.13	onedrive.live
 13.107.42.13	onedrive.live.com
 cctv4-lh.akamaihd.net	origin-a.akamaihd.net
 imgur.rmbgame.net	p.imgur.com
 20.207.73.82	pages.github.com
 dfqzuzzcqflbd.cloudfront.net	panels.twitch.tv
+passttv.steam302.xyz	passport.twitch.tv
 pinterest.map.fastly.net	pinimg.com
 pinterest.map.fastly.net	pinterest.com
 pinterest.map.fastly.net	pinterest.info
 githubpipelines.rmbgame.net	pipelines.actions.githubusercontent.com
 twitch.rmbgame.net	player.twitch.tv
 89.187.185.168	premium-files.nexus-cdn.com
+23.235.37.133	private-user-images.githubusercontent.com
 twitch.rmbgame.net	pubster.twitch.tv
 890c88446f94f25bd32a3f1e0df6c120.steam302.xyz	pubsub-edge.twitch.tv
+23.235.37.133	raw.github.com
+23.235.37.133	raw.githubusercontent.com
+23.235.37.133	release-assets.githubusercontent.com
 artstation.rmbgame.net	rishablue.artstation.com
 imgur.rmbgame.net	s.imgur.com
 pinterest.map.fastly.net	s.pinimg.com
@@ -103,16 +129,19 @@ science-edge-external-prod-73889260.us-west-2.elb.amazonaws.com	spade.twitch.tv
 cf.rmbgame.net	staticdelivery.nexusmods.com
 cf.rmbgame.net	staticstats.nexusmods.com
 steamimage.rmbgame.net	steamcdn-a.akamaihd.net
+steamcommunity.rmbgame.net	steamcommunity.com
 steamimage.rmbgame.net	steamuserimages-a.akamaihd.net
 apis.live.net	storage.live.com
 steamimage.rmbgame.net	store.akamai.steamstatic.com
 store.cdn.queniuqe.com	store.st.dl.eccdnx.com
+steamstore.rmbgame.net	store.steampowered.com
 commcloud.prod-abbs-ubi-com.cc-ecdn.net.cdn.cloudflare.net	store.ubisoft.com
 twitch.rmbgame.net	stream.twitch.tv
 d12b3e89c9703p.cloudfront.net	supervisor.ext-twitch.tv
 githubdocs.rmbgame.net	support-assets.githubassets.com
 89.187.185.168	supporter-files.nexus-cdn.com
 imgur.rmbgame.net	t.imgur.com
+themes.loli.net	themes.googleusercontent.com
 imgur.rmbgame.net	thepoy.imgur.com
 twitch.rmbgame.net	trowel.twitch.tv
 twitch.rmbgame.net	twitch.tv
@@ -126,6 +155,7 @@ twitch.rmbgame.net	twitch.tv
 162.125.81.15	ucb277f9a438d6b3f4ea2147ac26.dl.dropboxusercontent.com
 162.125.81.15	ucc541451e9df780e40777d477eb.dl.dropboxusercontent.com
 twitch.rmbgame.net	us-west-2.uploads-regional.twitch.tv
+23.235.37.133	user-images.githubusercontent.com
 cf.rmbgame.net	users.nexusmods.com
 66.203.125.10	userstroage.mega.co.nz
 76.76.21.164	vercel.app
@@ -144,5 +174,6 @@ imgur.rmbgame.net	www.imgur.com
 31.216.145.5	www.mega.nz
 cf.rmbgame.net	www.nexusmods.com
 pinterest.map.fastly.net	www.pinterest.com
+steamcommunity.rmbgame.net	www.steamcommunity.com
 twitch.rmbgame.net	www.twitch.tv
 artstation.rmbgame.net	yourihoek.artstation.com

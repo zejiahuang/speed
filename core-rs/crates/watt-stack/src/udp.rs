@@ -73,6 +73,7 @@ struct Tuning {
     answer_dns: bool,
     dns_ttl: u32,
     observe_dns: bool,
+    strict_tunnel: bool,
 }
 
 /// One relayed UDP conversation.
@@ -180,13 +181,20 @@ impl UdpRelay {
             answer_dns: config.answer_dns_from_rules,
             dns_ttl: config.dns_answer_ttl.as_secs().clamp(1, 3600) as u32,
             observe_dns: config.observe_dns,
+            strict_tunnel: config.strict_tunnel,
         };
         Self {
             tuning,
             flows: HashMap::new(),
             fd_index: HashMap::new(),
             read_buf: vec![0u8; MAX_DATAGRAM],
-            upstream_dns: config.dns_upstream.clone().map(DohResolver::new),
+            // Strict mode never uses the direct DoH transport: a resolver
+            // reached outside the tunnel would leak both names and traffic.
+            upstream_dns: if config.strict_tunnel {
+                None
+            } else {
+                config.dns_upstream.clone().map(DohResolver::new)
+            },
         }
     }
 
@@ -322,6 +330,20 @@ impl UdpRelay {
             // and saying so at once beats letting the client wait for a reply that
             // is never coming.
             stats.udp_flows_rejected += 1;
+            emit_icmp_unreachable(out, &header, packet);
+            return true;
+        }
+
+        // There is no UDP proxy transport. In strict mode every public UDP
+        // destination is therefore refused, including QUIC and public DNS;
+        // private/local destinations and explicit local rewrites still work.
+        if self.tuning.strict_tunnel && !planner.is_blocked_target(decision.target.ip()) {
+            log::warn!(
+                "watt: strict tunnel refused UDP to {}: no verified upstream transport",
+                decision.target
+            );
+            stats.udp_flows_rejected += 1;
+            stats.strict_udp_blocked += 1;
             emit_icmp_unreachable(out, &header, packet);
             return true;
         }
@@ -1242,6 +1264,57 @@ mod tests {
 
         assert_eq!(harness.stats.udp_flows_rejected, 1);
         assert_eq!(harness.relay.active_flows(), 0);
+    }
+
+    #[test]
+    fn strict_mode_refuses_public_udp_including_quic_and_public_dns() {
+        let mut harness = Harness::with_config(Vec::new(), |config| config.strict_tunnel = true);
+
+        for (port, payload) in [(443u16, &b"quic"[..]), (DNS_PORT, &b"dns"[..])] {
+            let out = harness.send(v4(90), port, payload);
+            let header = only_packet(&out);
+            assert_eq!(header.protocol, packet::PROTO_ICMP);
+            assert_eq!(header.src, v4(90));
+        }
+        assert_eq!(harness.stats.strict_udp_blocked, 2);
+        assert_eq!(harness.stats.udp_flows_rejected, 2);
+        assert_eq!(harness.stats.udp_flows_opened, 0);
+        assert_eq!(harness.stats.dns_forwarded, 0);
+        assert_eq!(harness.relay.active_flows(), 0);
+    }
+
+    #[test]
+    fn strict_mode_keeps_local_rule_dns_answers_and_local_rewrites_working() {
+        let mut local = Harness::with_config(Vec::new(), |config| config.strict_tunnel = true);
+        let query = dns_query(0x5151, "cdn.example", dns::TYPE_A);
+        let out = local.send(v4(10), DNS_PORT, &query);
+        let (_, datagram) = only_datagram(&out);
+        let response = dns::Message::parse(datagram.payload).unwrap();
+        let mut addresses = response.answer_addresses();
+        addresses.sort();
+        assert_eq!(addresses, vec![v4(10), v4(20)]);
+        assert_eq!(local.stats.dns_answered_locally, 1);
+        assert_eq!(local.stats.strict_udp_blocked, 0);
+
+        let server = UdpSocket::bind("127.0.0.1:0").unwrap();
+        server
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
+        let server_addr = server.local_addr().unwrap();
+        let fake_dst = v4(50);
+        let mut rewritten = Harness::with_config(
+            vec![DestinationOverride::address(fake_dst, server_addr.ip())],
+            |config| config.strict_tunnel = true,
+        );
+        rewritten.send(fake_dst, server_addr.port(), b"local");
+        let mut buf = [0u8; 32];
+        let (n, from) = server.recv_from(&mut buf).expect("the local rewrite must stay usable");
+        assert_eq!(&buf[..n], b"local");
+        server.send_to(b"ok", from).unwrap();
+        let out = rewritten.poll();
+        let (_, datagram) = only_datagram(&out);
+        assert_eq!(datagram.payload, b"ok");
+        assert_eq!(rewritten.stats.strict_udp_blocked, 0);
     }
 
     #[test]

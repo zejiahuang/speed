@@ -1,52 +1,17 @@
 #!/usr/bin/env python3
-"""Build ``rules/watt.txt`` from Watt Toolkit's official public accelerator API.
+"""Compile the public Watt project list into a hosts table plus ordered policy.
 
-The old SteamTools 2.8.6 list embedded in the client is no longer maintained.
-Watt Toolkit now reads its entries anonymously from::
+The official response is fetched over HTTPS from api.steampp.net. No credentials
+or private Watt endpoints are used. Ordinary hosts lines remain the coarse,
+first-writer-wins fallback for every data plane. The extra JSON directive is
+interpreted only by the root-mode TLS reverse proxy; it carries Local/Redirect
+kind, path patterns and nested rules, FakeServerName, IgnoreSSLCertVerification
+provenance and FakeUserAgent templates. ServerAccelerate is not implemented:
+it depends on Watt's private server-side token and cannot be reproduced here.
 
-    POST https://api.steampp.net/accelerator/projectgroups
-
-This script fetches that document (or reads a saved copy with ``--input``) and
-converts the subset that this app can implement honestly into the hosts-style
-``<dial name> <TAB> <original domain>`` snapshot read by ``watt-rules``.
-
-What is converted
------------------
-* Only ``ProxyType.Local`` (0) entries: their original hostnames are redirected
-  to the single upstream host/IP named by ``ForwardDomainNames``.
-* Only entries whose ``MatchDomainNames`` are host-level (an exact host or a
-  leading ``*.`` wildcard) and cover each concrete host in ``ListenDomainNames``.
-  URL-path-only rules cannot be represented by a domain-to-destination map.
-* Rules are processed in the official order. A host claimed by an earlier rule
-  is never reassigned by a later, broader rule, even when the earlier rule is
-  incompatible and therefore omitted. This keeps an omitted Redirect or
-  path-specific rule from silently falling through to a different upstream.
-* A destination equal to (or a subdomain of) an emitted original hostname is
-  dropped to avoid a routing loop.
-
-What is deliberately not copied
---------------------------------
-Watt's HTTP Redirect mode (1), DirectSuccess/DirectFailure (2/3), ServerAccelerate
-(4), fake SNI/User-Agent behaviour, URL-path matching and its certificate
-verification bypass are not features of this kernel's hosts snapshot. Some
-Local entries carry ``IgnoreSSLCertVerification`` or ``FakeServerName``; their
-destination mapping is still useful, but this app keeps its own TLS certificate
-checks and sends the original server name. An upstream that depends on Watt's
-relaxed TLS settings may therefore be rejected at runtime by this app.
-
-The output is deterministic and has no volatile fetch timestamp, so the daily
-workflow creates a commit only when routing actually changes. Network failures
-and malformed/incomplete responses raise an error and never replace the last
-known-good committed snapshot.
-
-Examples::
-
-    python3 tools/make-watt-rules.py --output rules/watt.txt
-    python3 tools/make-watt-rules.py --input saved-response.json --report
-
-Tests use only saved fixtures and need no network or third-party packages.
+Output is deterministic. Network or schema failures leave the previous snapshot
+untouched. Tests use saved fixtures only.
 """
-
 from __future__ import annotations
 
 import argparse
@@ -63,23 +28,18 @@ import urllib.request
 from collections import Counter
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Iterable
+from typing import Any
 
 OFFICIAL_ENDPOINT = "https://api.steampp.net/accelerator/projectgroups"
 OFFICIAL_HOST = "api.steampp.net"
 FETCH_TIMEOUT_SECONDS = 30
 MAX_RESPONSE_BYTES = 2 * 1024 * 1024
-# Refuse to replace the snapshot with a suspiciously small response. The
-# official document has dozens of usable entries; this is a floor, not a count
-# pinned to one release.
 MIN_ELIGIBLE_RULES = 20
-
-# MessagePack-style wrapper used by the public API (zebra/unicorn/horse).
 GROUPS_KEY = "\U0001f993"
 CODE_KEY = "\U0001f984"
 MESSAGE_KEY = "\U0001f684"
 SUCCESS_CODE = 200
-
+POLICY_PREFIX = "detour-watt-policy-v1 "
 LABEL = re.compile(r"^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$")
 
 
@@ -89,15 +49,14 @@ class RuleSourceError(ValueError):
 
 @dataclass(frozen=True)
 class HostPattern:
-    """An exact hostname or a leading-wildcard hostname pattern."""
-
     host: str
     wildcard: bool = False
 
     def matches(self, host: str) -> bool:
-        if self.wildcard:
-            return host.endswith("." + self.host)
-        return host == self.host
+        return host.endswith("." + self.host) if self.wildcard else host == self.host
+
+    def text(self) -> str:
+        return ("*." if self.wildcard else "") + self.host
 
 
 @dataclass(frozen=True)
@@ -107,14 +66,34 @@ class RuleRow:
 
 
 @dataclass
+class Candidate:
+    label: str
+    parent: int | None
+    kind: str
+    hosts: list[HostPattern]
+    url_patterns: list[str]
+    host_level: bool
+    upstream: str
+    port: int
+    path_prefix: str
+    sni: str | None
+    insecure: bool
+    user_agent: str | None
+    new_origins: list[str]
+
+
+@dataclass
 class Conversion:
     rows: list[RuleRow] = field(default_factory=list)
     leaf_rules: int = 0
+    policy_rules: list[dict[str, Any]] = field(default_factory=list)
     skipped_rules: Counter[str] = field(default_factory=Counter)
     skipped_origins: Counter[str] = field(default_factory=Counter)
-    certificate_bypass_rows: int = 0
-    fake_sni_rows: int = 0
-    fake_user_agent_rows: int = 0
+    certificate_bypass_policies: int = 0
+    fake_sni_policies: int = 0
+    fake_user_agent_policies: int = 0
+    redirect_policies: int = 0
+    path_rules: int = 0
     self_or_loop_filtered: int = 0
 
     def report(self) -> str:
@@ -122,30 +101,33 @@ class Conversion:
             return ", ".join(f"{key}={value}" for key, value in sorted(counter.items())) or "none"
 
         return (
-            f"{len(self.rows)} rules from {self.leaf_rules} leaf entries; "
-            f"skipped rules: {reasons(self.skipped_rules)}; "
-            f"skipped origins: {reasons(self.skipped_origins)}; "
-            f"self/loop filtered: {self.self_or_loop_filtered}; "
-            f"rows retaining app TLS checks despite Watt IgnoreSSL: {self.certificate_bypass_rows}; "
-            f"rows with a Watt fake SNI: {self.fake_sni_rows}; "
-            f"rows with a Watt fake User-Agent: {self.fake_user_agent_rows}"
+            f"{len(self.rows)} host rows, {len(self.policy_rules)} root-mode HTTP policy rules "
+            f"from {self.leaf_rules} configured entries; skipped rules: {reasons(self.skipped_rules)}; "
+            f"skipped origins: {reasons(self.skipped_origins)}; self/loop filtered: {self.self_or_loop_filtered}; "
+            f"redirect policies: {self.redirect_policies}; path-scoped policy rules: {self.path_rules}; "
+            f"policies carrying Watt IgnoreSSL provenance: {self.certificate_bypass_policies}; "
+            f"policies carrying Watt FakeServerName: {self.fake_sni_policies}; "
+            f"policies carrying Watt FakeUserAgent: {self.fake_user_agent_policies}"
         )
 
 
 def normalize_hostname(raw: str) -> str | None:
-    """Return a lowercase concrete ASCII DNS name, or ``None``.
-
-    Only the hostname syntax the kernel accepts is admitted here. URLs,
-    wildcards, ports, paths and non-ASCII names are intentionally rejected.
-    """
     value = raw.strip()
     if value.endswith("."):
         value = value[:-1]
     value = value.lower()
     if not value or len(value) > 253 or "." not in value or not value.isascii():
         return None
-    labels = value.split(".")
-    if any(not LABEL.fullmatch(label) for label in labels):
+    if any(not LABEL.fullmatch(label) for label in value.split(".")):
+        return None
+    return value
+
+
+def normalize_sni_name(raw: str) -> str | None:
+    value = raw.strip().rstrip(".").lower()
+    if not value or len(value) > 253 or not value.isascii():
+        return None
+    if any(not LABEL.fullmatch(label) for label in value.split(".")):
         return None
     return value
 
@@ -156,274 +138,322 @@ def parse_host_pattern(raw: str) -> HostPattern | None:
     if wildcard:
         value = value[2:]
     host = normalize_hostname(value)
-    if host is None:
-        return None
-    return HostPattern(host=host, wildcard=wildcard)
+    return None if host is None else HostPattern(host, wildcard)
 
 
 def _split_values(raw: Any) -> list[str]:
-    if not isinstance(raw, str):
-        return []
-    return [part.strip() for part in raw.split(";") if part.strip()]
+    return [part.strip() for part in raw.split(";") if part.strip()] if isinstance(raw, str) else []
 
 
 def _simple_https_host(raw: str) -> str | None:
-    """Extract the host from a bare ``https://host`` entry, not a URL path."""
     if "://" not in raw:
         return None
     try:
         parsed = urllib.parse.urlsplit(raw)
     except ValueError:
         return None
-    if (
-        parsed.scheme.lower() != "https"
-        or not parsed.hostname
-        or parsed.username is not None
-        or parsed.password is not None
-        or parsed.port is not None
-        or parsed.query
-        or parsed.fragment
-        or parsed.path not in ("", "/")
-    ):
+    if (parsed.scheme.lower() != "https" or not parsed.hostname or parsed.username is not None
+            or parsed.password is not None or parsed.port is not None or parsed.query or parsed.fragment
+            or parsed.path not in ("", "/")):
         return None
-    return parsed.hostname.lower()
+    return normalize_hostname(parsed.hostname)
 
 
-def parse_match_patterns(raw: Any) -> tuple[list[HostPattern], bool]:
-    """Return host patterns and whether the rule is purely host-level.
+def parse_match_patterns(raw: Any) -> tuple[list[HostPattern], list[str], bool]:
+    """Return host selectors, full HTTPS globs and whether every token is host-level.
 
-    The boolean is false for URL-path rules, malformed tokens or an empty list.
-    Valid host portions of a path rule are still returned so the rule can reserve
-    its hosts against later, broader rules.
+    Any malformed token rejects the whole rule. Mixed plain-host and path tokens
+    are conservatively rejected by the caller rather than widened to a host.
     """
-    patterns: list[HostPattern] = []
-    host_level = True
     tokens = _split_values(raw)
     if not tokens:
-        return patterns, False
+        return [], [], False
+    hosts: dict[str, HostPattern] = {}
+    urls: list[str] = []
+    saw_host = saw_url = False
     for token in tokens:
-        pattern: HostPattern | None
         if "://" in token:
             try:
                 parsed = urllib.parse.urlsplit(token)
             except ValueError:
-                parsed = None
-            if (
-                parsed is None
-                or parsed.scheme.lower() not in ("http", "https")
-                or not parsed.hostname
-                or parsed.username is not None
-                or parsed.password is not None
-                or parsed.port is not None
-                or parsed.query
-                or parsed.fragment
-            ):
-                host_level = False
-                continue
-            pattern = parse_host_pattern(parsed.hostname)
-            # A scheme-qualified match is URL-scoped in Watt. Only a plain
-            # HTTPS origin (no path) can be widened to a whole-host rule here.
-            if parsed.scheme.lower() != "https" or parsed.path not in ("", "/"):
-                host_level = False
-        elif "/" in token:
-            pattern = parse_host_pattern(token.split("/", 1)[0])
-            host_level = False
+                return [], [], False
+            if (parsed.scheme.lower() != "https" or not parsed.hostname or parsed.username is not None
+                    or parsed.password is not None or parsed.port not in (None, 443) or parsed.query or parsed.fragment):
+                return [], [], False
+            host = normalize_hostname(parsed.hostname)
+            if host is None:
+                return [], [], False
+            hosts[host] = HostPattern(host)
+            if parsed.path in ("", "/"):
+                saw_host = True
+            else:
+                path = parsed.path
+                if len(token) > 2048 or any(ord(c) < 32 or c.isspace() or c == "\\" for c in path):
+                    return [], [], False
+                urls.append(f"https://{host}{path}")
+                saw_url = True
         else:
             pattern = parse_host_pattern(token)
-        if pattern is None:
-            host_level = False
-        elif pattern not in patterns:
-            patterns.append(pattern)
-    return patterns, host_level and bool(patterns)
-
-
-def parse_listen_values(raw: Any) -> tuple[list[str], list[HostPattern], int]:
-    """Return concrete origins, wildcard claims and the malformed-token count."""
-    origins: list[str] = []
-    wildcards: list[HostPattern] = []
-    malformed = 0
-    for token in _split_values(raw):
-        if "://" in token:
-            host = _simple_https_host(token)
-            if host is None:
-                malformed += 1
-                continue
-            token = host
-        if token.startswith("*."):
-            pattern = parse_host_pattern(token)
             if pattern is None:
-                malformed += 1
-            else:
-                wildcards.append(pattern)
+                return [], [], False
+            hosts[pattern.text()] = pattern
+            saw_host = True
+    if saw_host and saw_url:
+        return [], [], False
+    return list(hosts.values()), sorted(set(urls)), saw_host
+
+
+def parse_listen_values(raw: Any) -> list[str]:
+    origins: set[str] = set()
+    for token in _split_values(raw):
+        if "*" in token:
             continue
-        origin = normalize_hostname(token)
-        if origin is None or origin in origins:
-            if origin is None:
-                malformed += 1
-            continue
-        origins.append(origin)
-    return origins, wildcards, malformed
+        host = _simple_https_host(token) if "://" in token else normalize_hostname(token)
+        if host is not None:
+            origins.add(host)
+    return sorted(origins)
 
 
 def normalize_upstream(raw: Any) -> str | None:
-    if not isinstance(raw, str):
+    if not isinstance(raw, str) or not raw.strip():
         return None
     value = raw.strip()
-    if not value or "://" in value or "/" in value or any(ch.isspace() for ch in value):
-        return None
     try:
-        address = ipaddress.ip_address(value)
+        ip = ipaddress.ip_address(value)
     except ValueError:
         return normalize_hostname(value)
-    # A rule must not send traffic into the device itself or a non-routable
-    # special-purpose range. The official snapshot currently uses public IPv4.
-    if not address.is_global:
+    if not ip.is_global:
         return None
-    return address.compressed
+    return ip.compressed
 
 
-def _iter_leaves(payload: Any) -> Iterable[tuple[tuple[str, ...], dict[str, Any]]]:
-    """Validate the wrapper and yield leaf DTOs in their official order."""
-    if not isinstance(payload, dict):
-        raise RuleSourceError("official response is not a JSON object")
-    if type(payload.get(CODE_KEY)) is not int or payload[CODE_KEY] != SUCCESS_CODE:
-        raise RuleSourceError("official response does not report success code 200")
-    groups = payload.get(GROUPS_KEY)
-    if not isinstance(groups, list) or not groups:
-        raise RuleSourceError("official response has no accelerator groups")
-    count = 0
+def parse_redirect(raw: Any) -> tuple[str, str] | None:
+    if not isinstance(raw, str) or not raw.strip():
+        return None
+    value = raw.strip()
+    try:
+        parsed = urllib.parse.urlsplit(value if "://" in value else "https://" + value)
+    except ValueError:
+        return None
+    if (parsed.scheme.lower() != "https" or not parsed.hostname or parsed.username is not None
+            or parsed.password is not None or parsed.port not in (None, 443) or parsed.query or parsed.fragment):
+        return None
+    host = normalize_hostname(parsed.hostname)
+    path = parsed.path.rstrip("/")
+    if host is None or any(ord(c) < 32 or c.isspace() or c == "\\" for c in path):
+        return None
+    if path and not path.startswith("/"):
+        return None
+    return host, path
 
-    def walk(item: Any, path: tuple[str, ...]) -> Iterable[tuple[tuple[str, ...], dict[str, Any]]]:
-        nonlocal count
-        if not isinstance(item, dict):
-            raise RuleSourceError("accelerator group/item is not an object")
-        name = item.get("Name")
-        if not isinstance(name, str) or not name.strip():
-            raise RuleSourceError("accelerator group/item has no name")
-        count += 1
-        if count > 5000:
-            raise RuleSourceError("official response has an unreasonable number of groups/items")
-        children = item.get("Items")
-        if children is None:
-            children = []
-        if not isinstance(children, list):
-            raise RuleSourceError(f"Items of {name!r} is not a list")
-        if children:
-            for child in children:
-                yield from walk(child, path + (name.strip(),))
+
+def _port(item: dict[str, Any]) -> int | None:
+    raw = item.get("Port", 443)
+    if isinstance(raw, bool) or not isinstance(raw, int) or not 1 <= raw <= 65535:
+        return None
+    return raw
+
+
+def _tls_fields(item: dict[str, Any]) -> tuple[str | None, bool, str | None] | str:
+    """Return (sni, insecure, user_agent) or an error reason."""
+    raw_sni = item.get("FakeServerName")
+    sni: str | None = None
+    if raw_sni not in (None, ""):
+        if not isinstance(raw_sni, str):
+            return "invalid_fake_sni"
+        if raw_sni == "@domain":
+            sni = "@domain"
+        elif raw_sni.startswith("@"):
+            return "unsupported_fake_sni_template"
         else:
-            yield path + (name.strip(),), item
-
-    for group in groups:
-        yield from walk(group, ())
+            sni = normalize_sni_name(raw_sni)
+            if sni is None:
+                return "invalid_fake_sni"
+    raw_ignore = item.get("IgnoreSSLCertVerification", False)
+    if not isinstance(raw_ignore, bool):
+        return "invalid_ignore_ssl_flag"
+    raw_ua = item.get("FakeUserAgent")
+    ua: str | None = None
+    if raw_ua not in (None, ""):
+        if (not isinstance(raw_ua, str) or len(raw_ua) > 1024
+                or any(ord(c) < 32 or ord(c) == 127 for c in raw_ua)):
+            return "invalid_fake_user_agent"
+        ua = raw_ua
+    return sni, raw_ignore, ua
 
 
 def convert(payload: Any) -> Conversion:
-    """Convert a decoded official project-groups response into a snapshot."""
-    result = Conversion()
-    # Patterns and concrete origins from every earlier leaf, including entries
-    # that are skipped. Later broad rules must not steal their traffic.
-    prior_claims: list[HostPattern] = []
-    claimed_origins: set[str] = set()
-    pending: list[tuple[str, str, dict[str, Any]]] = []
+    if not isinstance(payload, dict) or payload.get(CODE_KEY) != SUCCESS_CODE or not isinstance(payload.get(GROUPS_KEY), list):
+        raise RuleSourceError("official response does not have the successful project-groups envelope")
+    conv = Conversion()
+    candidates: list[Candidate] = []
+    owners: list[tuple[HostPattern, int | None]] = []
+    claimed: set[str] = set()
 
-    for path, item in _iter_leaves(payload):
-        result.leaf_rules += 1
-        label = " / ".join(path)
-        match_patterns, host_level = parse_match_patterns(item.get("MatchDomainNames"))
-        origins, listen_wildcards, malformed_listen = parse_listen_values(item.get("ListenDomainNames"))
+    def ancestor_indexes(index: int | None) -> set[int]:
+        result: set[int] = set()
+        while index is not None:
+            result.add(index)
+            index = candidates[index].parent
+        return result
 
-        proxy_type = item.get("ProxyType")
-        forward_values = _split_values(item.get("ForwardDomainNames"))
-        upstream = normalize_upstream(forward_values[0]) if len(forward_values) == 1 else None
+    def visit(item: Any, path: tuple[str, ...], parent: int | None) -> None:
+        if not isinstance(item, dict):
+            return
+        label = str(item.get("Name") or "/".join(path) or "unnamed")
+        configured = any(key in item for key in ("MatchDomainNames", "ListenDomainNames", "ForwardDomainNames"))
+        child_parent = parent
+        if configured:
+            conv.leaf_rules += 1
+            patterns, urls, host_level = parse_match_patterns(item.get("MatchDomainNames"))
+            origins = parse_listen_values(item.get("ListenDomainNames"))
+            reason: str | None = None
+            kind = ""
+            upstream = ""
+            port = _port(item)
+            prefix = ""
+            sni: str | None = None
+            insecure = False
+            ua: str | None = None
+            proxy_type = item.get("ProxyType")
+            if not isinstance(proxy_type, int) or isinstance(proxy_type, bool):
+                reason = "proxy_type_missing_or_invalid"
+            elif proxy_type not in (0, 1):
+                reason = f"proxy_type_{proxy_type}"
+            elif not patterns:
+                reason = "mixed_or_invalid_match"
+            elif not origins:
+                reason = "no_concrete_listen_origin"
+            elif port is None:
+                reason = "invalid_port"
+            elif parent is not None and not host_level and candidates[parent].kind == "redirect":
+                # A redirected origin is another site; applying the old host's
+                # nested paths there would be guesswork, not a Watt rule.
+                reason = "child_of_redirect"
+            else:
+                tls = _tls_fields(item)
+                if isinstance(tls, str):
+                    reason = tls
+                else:
+                    sni, insecure, ua = tls
+                    raw_forward = item.get("ForwardDomainNames")
+                    if proxy_type == 0:
+                        kind = "local"
+                        upstream = normalize_upstream(raw_forward) or ""
+                        if not upstream:
+                            reason = "invalid_local_upstream"
+                        elif port != 443:
+                            reason = "local_non_443_not_supported"
+                    else:
+                        kind = "redirect"
+                        if port != 443:
+                            reason = "redirect_non_https_port"
+                        else:
+                            parsed_redirect = parse_redirect(raw_forward)
+                            if parsed_redirect is None:
+                                reason = "invalid_redirect_destination"
+                            else:
+                                upstream, prefix = parsed_redirect
+            if reason is None and not host_level and parent is None:
+                reason = "path_without_supported_parent"
+            # A URL-only token has a host portion that is still useful for
+            # precedence. Mixed/invalid rules contribute no patterns.
+            if not patterns:
+                conv.skipped_rules[reason or "mixed_or_invalid_match"] += 1
+                for child in item.get("Items") or []:
+                    visit(child, path + (label,), None)
+                return
 
-        reason: str | None = None
-        if type(proxy_type) is not int or proxy_type != 0:
-            reason = f"proxy_type_{proxy_type if type(proxy_type) is int else 'missing_or_invalid'}"
-        elif not host_level:
-            reason = "match_not_host_level"
-        elif len(forward_values) != 1 or upstream is None:
-            reason = "invalid_or_multiple_forward"
-        elif not origins:
-            reason = "no_concrete_listen_origin"
-        elif malformed_listen:
-            # Keep the rule usable when at least one concrete origin is clean;
-            # the malformed entries are reported individually below.
-            pass
-        if reason is not None:
-            result.skipped_rules[reason] += 1
-            if malformed_listen:
-                result.skipped_origins["malformed_listen_token"] += malformed_listen
-            # Still reserve everything this incompatible entry claims.
-            prior_claims.extend(match_patterns)
-            prior_claims.extend(listen_wildcards)
-            prior_claims.extend(HostPattern(origin) for origin in origins)
+            own_ancestors = ancestor_indexes(parent)
+            allowed: list[str] = []
+            for origin in origins:
+                if not any(pattern.matches(origin) for pattern in patterns):
+                    conv.skipped_origins["outside_match_domains"] += 1
+                    continue
+                owner_found = False
+                owner: int | None = None
+                for pattern, owner_index in owners:
+                    if pattern.matches(origin):
+                        owner_found, owner = True, owner_index
+                        break
+                owned_by_ancestor = owner is not None and owner in own_ancestors
+                if not owner_found or owned_by_ancestor:
+                    allowed.append(origin)
+                else:
+                    conv.skipped_origins["claimed_by_earlier_rule"] += 1
+            if reason is None and not allowed:
+                reason = "claimed_by_earlier_rule"
+            if reason is None:
+                new_origins = [origin for origin in allowed if origin not in claimed]
+                index = len(candidates)
+                candidates.append(Candidate(label, parent, kind, patterns, urls, host_level, upstream, port or 443,
+                                            prefix, sni, insecure, ua, new_origins))
+                claimed.update(new_origins)
+                for pattern in patterns:
+                    if not any(existing.host == pattern.host and existing.wildcard == pattern.wildcard for existing, _ in owners):
+                        owners.append((pattern, index))
+                child_parent = index
+            else:
+                conv.skipped_rules[reason] += 1
+                for pattern in patterns:
+                    if not any(existing.host == pattern.host and existing.wildcard == pattern.wildcard for existing, _ in owners):
+                        owners.append((pattern, None))
+                child_parent = None
+        for child in item.get("Items") or []:
+            visit(child, path + (label,), child_parent)
+
+    for group in payload[GROUPS_KEY]:
+        visit(group, (), None)
+
+    all_origin_hosts = {origin for candidate in candidates for origin in candidate.new_origins}
+    keep: list[bool] = []
+    index_map: dict[int, int] = {}
+    for index, candidate in enumerate(candidates):
+        parent_ok = candidate.parent is None or keep[candidate.parent]
+        # Also refuse a destination *below* an emitted origin. A wildcard or
+        # later host entry could otherwise send the upstream connection back
+        # through this same table, including an ancestor/child cycle.
+        loop = any(candidate.upstream == origin or candidate.upstream.endswith("." + origin)
+                   for origin in all_origin_hosts)
+        keep.append(parent_ok and not loop)
+        if not keep[-1]:
+            conv.self_or_loop_filtered += len(candidate.new_origins)
+            if parent_ok and loop:
+                conv.skipped_rules["self_or_loop_upstream"] += 1
             continue
-
-        assert upstream is not None
-        added = 0
-        for origin in origins:
-            if origin in claimed_origins or any(pattern.matches(origin) for pattern in prior_claims):
-                result.skipped_origins["claimed_by_earlier_rule"] += 1
-                continue
-            if not any(pattern.matches(origin) for pattern in match_patterns):
-                result.skipped_origins["outside_match_domains"] += 1
-                continue
-            claimed_origins.add(origin)
-            pending.append((upstream, origin, item))
-            added += 1
-        if malformed_listen:
-            result.skipped_origins["malformed_listen_token"] += malformed_listen
-        if added == 0:
-            result.skipped_rules["no_usable_origin_after_precedence"] += 1
-        prior_claims.extend(match_patterns)
-        prior_claims.extend(listen_wildcards)
-        prior_claims.extend(HostPattern(origin) for origin in origins)
-
-    # A forwarded name that is itself hijacked by the emitted snapshot would make
-    # the proxy dial a name that loops back into this same rule set.
-    origin_rules = sorted(claimed_origins)
-
-    def would_loop(upstream: str) -> bool:
-        return any(upstream == origin or upstream.endswith("." + origin) for origin in origin_rules)
-
-    for upstream, origin, item in pending:
-        if would_loop(upstream):
-            result.self_or_loop_filtered += 1
-            continue
-        result.rows.append(RuleRow(upstream=upstream, origin=origin))
-        if item.get("IgnoreSSLCertVerification") is True:
-            result.certificate_bypass_rows += 1
-        fake_sni = item.get("FakeServerName")
-        if isinstance(fake_sni, str) and fake_sni.strip():
-            result.fake_sni_rows += 1
-        fake_ua = item.get("FakeUserAgent")
-        if isinstance(fake_ua, str) and fake_ua.strip():
-            result.fake_user_agent_rows += 1
-
-    result.rows.sort(key=lambda row: row.origin)
-    if len(result.rows) < MIN_ELIGIBLE_RULES:
-        raise RuleSourceError(
-            f"refusing an incomplete snapshot: {len(result.rows)} usable rules, "
-            f"expected at least {MIN_ELIGIBLE_RULES}; {result.report()}"
-        )
-    return result
+        policy_parent = index_map[candidate.parent] if candidate.parent is not None else None
+        index_map[index] = len(conv.policy_rules)
+        conv.policy_rules.append({
+            "id": f"w{index}", "name": candidate.label[:512], "parent": policy_parent,
+            "kind": candidate.kind, "hosts": sorted(p.text() for p in candidate.hosts),
+            "url_patterns": candidate.url_patterns, "host_level": candidate.host_level,
+            "upstream": candidate.upstream, "port": candidate.port, "path_prefix": candidate.path_prefix,
+            "sni": candidate.sni, "insecure": candidate.insecure, "user_agent": candidate.user_agent,
+        })
+        conv.rows.extend(RuleRow(candidate.upstream, origin) for origin in candidate.new_origins)
+        conv.certificate_bypass_policies += 1 if candidate.insecure else 0
+        conv.fake_sni_policies += 1 if candidate.sni is not None else 0
+        conv.fake_user_agent_policies += 1 if candidate.user_agent is not None else 0
+        conv.redirect_policies += 1 if candidate.kind == "redirect" else 0
+        conv.path_rules += 0 if candidate.host_level else 1
+    conv.rows.sort(key=lambda row: (row.origin, row.upstream))
+    return conv
 
 
 def render(conversion: Conversion) -> str:
+    policy = {"version": 1, "rules": conversion.policy_rules}
+    encoded = json.dumps(policy, ensure_ascii=True, sort_keys=True, separators=(",", ":"))
     lines = [
-        "# Watt Toolkit accelerator snapshot, generated from the official public API.",
-        "# Source: https://api.steampp.net/accelerator/projectgroups (Local destinations only).",
-        "# <dial name> <TAB> <original domain>; see tools/make-watt-rules.py.",
-        f"# {len(conversion.rows)} rules; URL-path rules, redirects and TLS bypasses are not copied.",
+        "# Generated from the public Watt accelerator project list. Do not edit by hand.",
+        "# Hosts lines are the coarse fallback. The policy directive is interpreted only by root-mode HTTP/TLS interception.",
+        "# " + conversion.report(),
+        "# " + POLICY_PREFIX + encoded,
     ]
     lines.extend(f"{row.upstream}\t{row.origin}" for row in conversion.rows)
     return "\n".join(lines) + "\n"
 
 
 class _SameHostHTTPSRedirect(urllib.request.HTTPRedirectHandler):
-    """Follow a few redirects, but never downgrade HTTPS or leave the API host."""
-
     def redirect_request(self, req, fp, code, msg, headers, newurl):  # type: ignore[no-untyped-def]
         target = urllib.parse.urlsplit(newurl)
         if target.scheme.lower() != "https" or (target.hostname or "").lower() != OFFICIAL_HOST:
@@ -432,27 +462,16 @@ class _SameHostHTTPSRedirect(urllib.request.HTTPRedirectHandler):
 
 
 def fetch_official() -> Any:
-    """Fetch and decode the official response; any anomaly raises."""
-    request = urllib.request.Request(
-        OFFICIAL_ENDPOINT,
-        data=b"{}",
-        method="POST",
-        headers={
-            "Accept": "application/json",
-            "Content-Type": "application/json",
-            "User-Agent": "speed-watt-rules/1 (+https://github.com/zejiahuang/speed)",
-        },
-    )
+    request = urllib.request.Request(OFFICIAL_ENDPOINT, data=b"{}", method="POST", headers={
+        "Accept": "application/json", "Content-Type": "application/json",
+        "User-Agent": "speed-watt-rules/1 (+https://github.com/zejiahuang/speed)"})
     opener = urllib.request.build_opener(_SameHostHTTPSRedirect())
     try:
         with opener.open(request, timeout=FETCH_TIMEOUT_SECONDS) as response:
-            if response.status != 200:
-                raise RuleSourceError(f"official API returned HTTP {response.status}")
-            if urllib.parse.urlsplit(response.geturl()).scheme.lower() != "https":
-                raise RuleSourceError("official API response did not arrive over HTTPS")
-            content_type = response.headers.get_content_type().lower()
-            if content_type != "application/json":
-                raise RuleSourceError(f"official API returned unexpected content type {content_type!r}")
+            if response.status != 200 or urllib.parse.urlsplit(response.geturl()).scheme.lower() != "https":
+                raise RuleSourceError("official API did not answer with HTTP 200 over HTTPS")
+            if response.headers.get_content_type().lower() != "application/json":
+                raise RuleSourceError("official API returned unexpected content type")
             raw = response.read(MAX_RESPONSE_BYTES + 1)
     except RuleSourceError:
         raise
@@ -479,7 +498,6 @@ def decode_response(raw: bytes) -> Any:
 
 
 def write_atomic(path: Path, text: str) -> None:
-    """Replace the output in one step so an interrupted run keeps the old file."""
     path = path.resolve()
     path.parent.mkdir(parents=True, exist_ok=True)
     handle, temporary = tempfile.mkstemp(prefix=path.name + ".", suffix=".tmp", dir=path.parent)
@@ -504,11 +522,10 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--report", action="store_true", help="print conversion statistics to stderr")
     args = parser.parse_args(argv)
     try:
-        if args.input is not None:
-            payload = decode_response(args.input.read_bytes())
-        else:
-            payload = fetch_official()
+        payload = decode_response(args.input.read_bytes()) if args.input is not None else fetch_official()
         conversion = convert(payload)
+        if len(conversion.rows) < MIN_ELIGIBLE_RULES or len(conversion.policy_rules) < MIN_ELIGIBLE_RULES:
+            raise RuleSourceError(f"only {len(conversion.rows)} host rows / {len(conversion.policy_rules)} policy rules; refusing a suspiciously small snapshot")
         output = render(conversion)
         if args.output is not None:
             write_atomic(args.output, output)

@@ -297,6 +297,16 @@ pub struct StackConfig {
     /// answered from the rule, and one a rule owns but cannot answer is
     /// forwarded exactly as before. Only "no rule matched" reaches this.
     pub dns_upstream: Option<DohEndpoint>,
+
+    /// Default-deny public traffic when it cannot use a verified upstream exit.
+    ///
+    /// TCP is refused when no exit is configured or every exit is cooling down;
+    /// UDP has no proxy transport and is refused for public destinations. Local
+    /// and private destinations (including explicit local rewrites) stay usable,
+    /// as do DNS answers produced from rules. This is deliberately independent
+    /// of whether an upstream is currently enabled: strict mode must never turn
+    /// itself off and silently direct-dial when its exits are missing.
+    pub strict_tunnel: bool,
 }
 
 impl Default for StackConfig {
@@ -353,6 +363,7 @@ impl Default for StackConfig {
             upstream_proxy: None,
             upstream_backups: Vec::new(),
             dns_upstream: None,
+            strict_tunnel: false,
         }
     }
 }
@@ -562,6 +573,10 @@ pub struct Stats {
     /// Questions the upstream was never offered, because too many resolutions
     /// were already in flight. Each was forwarded instead.
     pub dns_upstream_overflowed: u64,
+    /// Public TCP flows refused because strict mode had no usable exit.
+    pub strict_tcp_blocked: u64,
+    /// Public UDP datagrams (including DNS/QUIC) refused by strict mode.
+    pub strict_udp_blocked: u64,
 }
 
 impl Stats {

@@ -42,6 +42,10 @@ pub struct RuleDocument {
     /// Groups the upstream maintainer removed from the mobile profile.
     #[serde(default)]
     pub filtered: Vec<FilteredGroup>,
+    /// Ordered path-aware Watt policy from a signed-in-repo hosts snapshot.
+    /// Absent for ordinary hosts files and JSON aggregators.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub watt: Option<crate::WattPolicy>,
 }
 
 /// Document level metadata, used for cache validation and diagnostics.

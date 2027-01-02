@@ -55,6 +55,7 @@ pub mod router;
 pub mod ruleset;
 pub mod selector;
 pub mod update;
+pub mod watt_policy;
 
 pub use builtin::BUILTIN_RULES_JSON;
 pub use cache::{CacheMeta, RuleCache};
@@ -70,3 +71,4 @@ pub use ruleset::{
 };
 pub use selector::{IpSelector, IpSelectorConfig, IpStat, Outcome};
 pub use update::{Fetcher, FileFetcher, LoadedRules, RuleOrigin, RuleUpdater};
+pub use watt_policy::{WattKind, WattPolicy, WattRule};

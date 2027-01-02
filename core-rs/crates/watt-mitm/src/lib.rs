@@ -48,6 +48,7 @@
 
 mod ca;
 mod proxy;
+mod watt_http;
 
 use std::io;
 use std::net::{Ipv4Addr, SocketAddr};

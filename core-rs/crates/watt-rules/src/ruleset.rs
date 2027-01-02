@@ -188,6 +188,7 @@ pub struct RuleSet {
     stats: RuleStats,
     /// Domains claimed by more than one entry; kept for diagnostics.
     duplicate_domains: Vec<String>,
+    watt: Option<crate::WattPolicy>,
 }
 
 impl RuleSet {
@@ -351,6 +352,7 @@ impl RuleSet {
         duplicate_domains.dedup();
 
         Ok(RuleSet {
+            watt: doc.watt.clone(),
             meta: doc.meta,
             source,
             entries,
@@ -377,6 +379,12 @@ impl RuleSet {
 
     pub fn source(&self) -> RuleSource {
         self.source
+    }
+
+    /// Ordered HTTP/TLS policy for root-mode interception, when supplied by the
+    /// loaded Watt snapshot. Ordinary rule sets have none.
+    pub fn watt_policy(&self) -> Option<&crate::WattPolicy> {
+        self.watt.as_ref()
     }
 
     pub fn stats(&self) -> RuleStats {

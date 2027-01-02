@@ -129,6 +129,10 @@ pub fn merge_documents(docs: &[RuleDocument]) -> RuleDocument {
         meta: Meta::default(),
         groups,
         filtered: Vec::new(),
+        // The policy accompanies the hosts snapshot it was compiled with.
+        // Other sources never carry one; taking the first present policy keeps
+        // merge order meaningful without silently combining two rule universes.
+        watt: docs.iter().find_map(|doc| doc.watt.clone()),
     }
 }
 
@@ -180,6 +184,7 @@ mod tests {
                 icon_url: None,
             }],
             filtered: Vec::new(),
+            watt: None,
         }
     }
 

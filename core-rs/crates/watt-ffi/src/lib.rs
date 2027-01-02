@@ -151,6 +151,8 @@ pub struct WattStats {
     /// Questions the upstream was never offered, because too many resolutions
     /// were already in flight. Each was forwarded instead.
     pub dns_upstream_overflowed: u64,
+    pub strict_tcp_blocked: u64,
+    pub strict_udp_blocked: u64,
 }
 
 /// Counters for the root-mode proxy, filled in by [`watt_mitm_stats`].
@@ -625,6 +627,9 @@ pub(crate) fn apply_settings(mut config: StackConfig, json: &str) -> StackConfig
     if let Some(on) = flag("certificate_check") {
         config.certificate_check = on;
     }
+    if let Some(on) = flag("strict_tunnel") {
+        config.strict_tunnel = on;
+    }
     if let Some(seconds) = number("failure_cooldown_seconds") {
         // How long a failed address is pushed to the back of the candidate list.
         // Five seconds is a floor that still lets a dead address be retried
@@ -878,6 +883,8 @@ pub(crate) fn collect_stats(engine: &WattEngine) -> Option<WattStats> {
         dns_upstream_failed: stats.dns_upstream_failed,
         dns_upstream_retries: stats.dns_upstream_retries,
         dns_upstream_overflowed: stats.dns_upstream_overflowed,
+        strict_tcp_blocked: stats.strict_tcp_blocked,
+        strict_udp_blocked: stats.strict_udp_blocked,
     })
 }
 
@@ -2748,7 +2755,7 @@ mod tests {
             StackConfig::default(),
             r#"{"mtu":1280,"connect_timeout_seconds":7,"max_tcp_flows":256,
                 "answer_dns_from_rules":false,"observe_dns":false,
-                "failure_cooldown_seconds":120,"dial_names":false}"#,
+                "failure_cooldown_seconds":120,"dial_names":false,"strict_tunnel":true}"#,
         );
         assert_eq!(configured.mtu, 1280);
         assert_eq!(configured.connect_timeout, Duration::from_secs(7));
@@ -2759,6 +2766,8 @@ mod tests {
         // a test of their own so the count stays put and the coverage is obvious.
         assert_eq!(configured.failure_cooldown, Duration::from_secs(120));
         assert!(!configured.dial_names);
+        assert!(configured.strict_tunnel);
+        assert!(!StackConfig::default().strict_tunnel, "strict mode is opt-in");
     }
 
     #[test]

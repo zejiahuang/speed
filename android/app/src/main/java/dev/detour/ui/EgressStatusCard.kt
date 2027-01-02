@@ -11,6 +11,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -22,6 +23,7 @@ import androidx.compose.ui.unit.dp
 import dev.detour.R
 import dev.detour.core.Kernel
 import dev.detour.core.KernelState
+import dev.detour.core.Prefs
 import dev.detour.core.FlightReport
 import dev.detour.ui.components.DetourCard
 import kotlinx.coroutines.delay
@@ -36,6 +38,11 @@ import kotlinx.coroutines.delay
  */
 @Composable
 fun EgressStatusCard(modifier: Modifier = Modifier) {
+    val context = LocalContext.current
+    val prefs = Prefs.of(context)
+    val strict = prefs.strictTunnel
+    val status by KernelState.status.collectAsState()
+    val kernelStats by KernelState.stats.collectAsState()
     var stats by remember { mutableStateOf<Kernel.IpStats?>(null) }
     var selectedFlightId by remember { mutableStateOf<Long?>(null) }
     LaunchedEffect(Unit) {
@@ -45,9 +52,13 @@ fun EgressStatusCard(modifier: Modifier = Modifier) {
         }
     }
     val exits = stats?.egress.orEmpty()
-    if (exits.isEmpty()) return
+    if (!strict && exits.isEmpty()) return
     val events = stats?.egressEvents.orEmpty()
     val usable = exits.count { it.state == "closed" }
+    val protectedNow = strict &&
+        status.phase == KernelState.Phase.ON &&
+        status.mode == KernelState.Mode.VPN &&
+        usable > 0
 
     DetourCard(modifier = modifier.fillMaxWidth()) {
         Column(
@@ -57,20 +68,64 @@ fun EgressStatusCard(modifier: Modifier = Modifier) {
             verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
             Text(
-                text = stringResource(R.string.egress_title),
+                text = stringResource(if (strict) R.string.strict_title else R.string.egress_title),
                 style = MaterialTheme.typography.titleMedium,
                 color = MaterialTheme.colorScheme.onSurface,
             )
-            Text(
-                text = stringResource(R.string.egress_summary, exits.size, usable),
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
+            if (strict) {
+                val stateText = when {
+                    status.mode != KernelState.Mode.VPN -> R.string.strict_status_inactive
+                    status.phase == KernelState.Phase.STARTING -> R.string.strict_status_starting
+                    status.phase != KernelState.Phase.ON -> R.string.strict_status_inactive
+                    usable > 0 -> R.string.strict_status_protected
+                    else -> R.string.strict_status_blocked
+                }
+                Text(
+                    text = stringResource(stateText),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = if (protectedNow) {
+                        MaterialTheme.colorScheme.primary
+                    } else {
+                        MaterialTheme.colorScheme.error
+                    },
+                )
+                Text(
+                    text = stringResource(
+                        R.string.strict_counters,
+                        kernelStats.strictTcpBlocked,
+                        kernelStats.strictUdpBlocked,
+                    ),
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            if (exits.isNotEmpty()) {
+                Text(
+                    text = stringResource(R.string.egress_summary, exits.size, usable),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
             if (usable == 0) {
                 Text(
-                    text = stringResource(R.string.egress_none_available),
+                    text = stringResource(
+                        if (exits.isEmpty()) R.string.strict_no_exit_configured
+                        else R.string.egress_none_available
+                    ),
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.error,
+                )
+            }
+            if (strict) {
+                Text(
+                    text = stringResource(R.string.strict_allowances),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Text(
+                    text = stringResource(R.string.strict_boundary),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
             exits.forEach { exit ->
@@ -192,7 +247,6 @@ fun EgressStatusCard(modifier: Modifier = Modifier) {
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                         if (selected) {
-                            val context = LocalContext.current
                             if (flight.events.isEmpty()) {
                                 Text(
                                     text = stringResource(R.string.flight_no_events),
@@ -280,6 +334,7 @@ private fun flightDetailLabel(detail: String): String = when (detail) {
     "direct" -> stringResource(R.string.flight_detail_direct)
     "local_start" -> stringResource(R.string.flight_detail_local_start)
     "all_exits_unavailable" -> stringResource(R.string.flight_detail_all_exits_unavailable)
+    "strict_no_exit" -> stringResource(R.string.flight_detail_strict_no_exit)
     "candidates_exhausted" -> stringResource(R.string.flight_detail_candidates_exhausted)
     "first_client_bytes" -> stringResource(R.string.flight_detail_first_client_bytes)
     "first_upstream_bytes" -> stringResource(R.string.flight_detail_first_upstream_bytes)

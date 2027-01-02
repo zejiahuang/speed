@@ -531,6 +531,29 @@ fn serve_one(
     }
 
     let port = port.unwrap_or(443);
+    // A Watt snapshot carries an ordered HTTP policy beside the coarse hosts
+    // table. Only the root-mode re-originating proxy can honour its SNI,
+    // path and user-agent fields; other data planes keep relaying ciphertext.
+    // No-match connections continue through the original address plan below.
+    let policy = router
+        .lock()
+        .map_err(|_| io::Error::new(io::ErrorKind::Other, "the rule table is poisoned"))?
+        .watt_policy()
+        .cloned();
+    if let Some(policy) = policy {
+        if !policy.rules.is_empty() {
+            return crate::watt_http::serve(
+                client,
+                server_conn,
+                name,
+                policy,
+                crate::watt_http::FallbackRoute { addresses, port, named, no_sni },
+                client_config,
+                stats,
+                stop,
+            );
+        }
+    }
     let (upstream, connected) = match dial(&addresses, port) {
         Some(found) => found,
         None => {
@@ -622,7 +645,7 @@ fn serve_one(
 /// and asking the OS what it connected to would be a second source of truth for
 /// something already known — and a wrong one, if anything ever rewrote the
 /// destination in between.
-fn dial(addresses: &[std::net::IpAddr], port: u16) -> Option<(TcpStream, std::net::IpAddr)> {
+pub(crate) fn dial(addresses: &[std::net::IpAddr], port: u16) -> Option<(TcpStream, std::net::IpAddr)> {
     for address in addresses {
         let target = SocketAddr::new(*address, port);
         match TcpStream::connect_timeout(&target, DIAL_TIMEOUT) {
@@ -638,7 +661,7 @@ fn dial(addresses: &[std::net::IpAddr], port: u16) -> Option<(TcpStream, std::ne
 /// Written in terms of `read_tls`/`write_tls` rather than `complete_io` so the
 /// same code works for both sides through [`TlsSide`], which `complete_io`'s
 /// generic parameter would not allow.
-fn handshake<S: TlsSide>(conn: &mut S, sock: &mut TcpStream) -> io::Result<()> {
+pub(crate) fn handshake<S: TlsSide>(conn: &mut S, sock: &mut TcpStream) -> io::Result<()> {
     while conn.is_handshaking() {
         if conn.wants_write() {
             conn.write_tls(sock)?;
@@ -671,7 +694,7 @@ fn handshake<S: TlsSide>(conn: &mut S, sock: &mut TcpStream) -> io::Result<()> {
 /// needs both sockets in one `poll`, and the split buys the same result with
 /// each thread only ever touching its own file descriptor. Plaintext crosses
 /// between them on a channel.
-fn relay(
+pub(crate) fn relay(
     client: TcpStream,
     server_conn: ServerConnection,
     upstream: TcpStream,
@@ -958,7 +981,7 @@ fn pump(
 }
 
 /// Write out every pending TLS record, stopping early if the socket is full.
-fn flush(conn: &mut dyn TlsSide, sock: &mut TcpStream) -> io::Result<()> {
+pub(crate) fn flush(conn: &mut dyn TlsSide, sock: &mut TcpStream) -> io::Result<()> {
     while conn.wants_write() {
         match conn.write_tls(sock) {
             Ok(0) => break,
@@ -1103,7 +1126,7 @@ fn finish(
 
 /// The bits of a rustls connection the relay needs, so one code path can drive
 /// a server side and a client side.
-trait TlsSide: Send {
+pub(crate) trait TlsSide: Send {
     fn is_handshaking(&self) -> bool;
     fn wants_read(&self) -> bool;
     fn wants_write(&self) -> bool;

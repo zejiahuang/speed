@@ -205,6 +205,11 @@ pub struct Router {
 }
 
 impl Router {
+    /// The optional path-aware policy compiled with the current rule set.
+    pub fn watt_policy(&self) -> Option<&crate::WattPolicy> {
+        self.rules.watt_policy()
+    }
+
     /// Build a router around an already compiled rule set.
     pub fn new(rules: RuleSet) -> Self {
         Self::with_selector(rules, IpSelectorConfig::default())

@@ -122,6 +122,7 @@ struct Tuning {
     /// Global ceiling on concurrent in-flight upstream dials.
     max_dialing: usize,
     buffer_limit: usize,
+    strict_tunnel: bool,
 }
 
 /// In-memory packet queues bridging the TUN and `smoltcp`.
@@ -953,6 +954,7 @@ impl TcpRelay {
             race_launch_interval: config.race_launch_interval.max(config.connect_stagger),
             max_dialing: config.max_dialing.max(1),
             buffer_limit: config.flow_buffer_limit.max(RELAY_CHUNK),
+            strict_tunnel: config.strict_tunnel,
         };
 
         let verdicts = Verdicts::new();
@@ -2157,6 +2159,27 @@ impl TcpRelay {
         // path, not about the rule set. Carrying it too is the honest reading of
         // "send the internet through this exit".
         let needs_exit = !planner.is_blocked_target(target.ip());
+        if needs_exit && self.egress.is_empty() && tuning.strict_tunnel {
+            let flow = self.flows.get_mut(&handle).expect("checked above");
+            log::warn!(
+                "watt: strict tunnel refused flow {} to {}: no upstream exit is configured",
+                flow.key.dst,
+                target.ip()
+            );
+            flow.note_flight(
+                now,
+                "route_failed",
+                "strict_no_exit",
+                Some(target.ip()),
+                None,
+            );
+            flow.failed = true;
+            let socket = self.sockets.get_mut::<tcp::Socket>(handle);
+            socket.abort();
+            stats.tcp_connect_failures += 1;
+            stats.strict_tcp_blocked += 1;
+            return;
+        }
         let exit = if needs_exit && !self.egress.is_empty() {
             let excluded = self
                 .flows
@@ -2183,6 +2206,9 @@ impl TcpRelay {
                     let socket = self.sockets.get_mut::<tcp::Socket>(handle);
                     socket.abort();
                     stats.tcp_connect_failures += 1;
+                    if tuning.strict_tunnel {
+                        stats.strict_tcp_blocked += 1;
+                    }
                     return;
                 }
             }
@@ -5392,6 +5418,55 @@ mod tests {
             "the proxy must be handed the greeting, a CONNECT naming the destination, and \
              then the client's bytes with nothing added and nothing missing"
         );
+    }
+
+    #[test]
+    fn strict_mode_refuses_public_tcp_without_an_exit_and_never_touches_a_socket() {
+        let mut harness = RaceHarness::new(
+            vec![proxied_destination()],
+            StackConfig {
+                strict_tunnel: true,
+                ..StackConfig::default()
+            },
+            RaceProtector::default(),
+        );
+
+        harness.tick(Duration::from_millis(1));
+
+        assert_eq!(harness.stats.strict_tcp_blocked, 1);
+        assert_eq!(harness.stats.tcp_connect_failures, 1);
+        assert_eq!(harness.protector.calls, 0, "no direct socket may be opened");
+        assert_eq!(harness.stats.proxy_handshakes, 0);
+        assert!(harness
+            .relay
+            .flows
+            .get(&harness.handle)
+            .map(|flow| flow.failed && flow.upstreams.is_empty())
+            .unwrap_or(true));
+    }
+
+    #[test]
+    fn strict_mode_allows_public_tcp_through_a_configured_exit() {
+        let proxy = Socks5Proxy::start(&SOCKS5_OK, b"strict", 0);
+        let destination = proxied_destination();
+        let mut harness = RaceHarness::new(
+            vec![destination],
+            StackConfig {
+                upstream_proxy: Some(proxy.config()),
+                strict_tunnel: true,
+                ..StackConfig::default()
+            },
+            NoProtector,
+        );
+
+        let delivered = tick_until(&mut harness, |harness| {
+            begins_with(&harness.flow().to_client, b"strict")
+        });
+        assert!(delivered, "the configured exit must carry strict traffic");
+        assert_eq!(harness.winner(), Some(destination));
+        assert_eq!(harness.stats.proxy_handshakes, 1);
+        assert_eq!(harness.stats.strict_tcp_blocked, 0);
+        proxy.finish();
     }
 
     #[test]

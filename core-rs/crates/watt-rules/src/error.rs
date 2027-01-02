@@ -13,6 +13,8 @@ pub enum RuleError {
     NoUsableEntries,
     /// The payload was empty.
     Empty,
+    /// A structured Watt policy failed its safety/schema validation.
+    InvalidPolicy(String),
 }
 
 impl fmt::Display for RuleError {
@@ -22,6 +24,7 @@ impl fmt::Display for RuleError {
             RuleError::Io(err) => write!(f, "rule cache i/o failed: {err}"),
             RuleError::NoUsableEntries => f.write_str("rule document has no usable entries"),
             RuleError::Empty => f.write_str("rule payload is empty"),
+            RuleError::InvalidPolicy(reason) => write!(f, "invalid Watt policy: {reason}"),
         }
     }
 }

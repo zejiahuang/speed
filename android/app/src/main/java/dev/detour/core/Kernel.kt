@@ -184,6 +184,10 @@ object Kernel {
          * answer rather than a correctness one.
          */
         val dnsUpstreamOverflowed: Long = 0,
+        /** Public TCP flows refused by the default-deny strict tunnel. */
+        val strictTcpBlocked: Long = 0,
+        /** Public UDP datagrams (including QUIC and public DNS) refused by it. */
+        val strictUdpBlocked: Long = 0,
     ) {
         val bytesTotal: Long get() = bytesToUpstream + bytesToClient
     }
@@ -825,6 +829,8 @@ data class IpStats(
                 flowsNamedWithoutMove = raw[25],
                 flowsNamedUnderEch = raw[26],
                 hellosWithoutName = raw[27],
+                strictTcpBlocked = raw[28],
+                strictUdpBlocked = raw[29],
             )
         }
 
@@ -1155,7 +1161,7 @@ data class IpStats(
      * every field after the gap. So this is the one number to check when a counter
      * is added.
      */
-    private const val STATS_FIELDS = 28
+    private const val STATS_FIELDS = 30
 
     /**
      * How many `jlong`s [nativeMitmStats] writes.

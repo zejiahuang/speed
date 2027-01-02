@@ -307,6 +307,8 @@ pub extern "system" fn Java_dev_detour_core_Kernel_nativeStats(
         stats.flows_named_without_move,
         stats.flows_named_under_ech,
         stats.hellos_without_name,
+        stats.strict_tcp_blocked,
+        stats.strict_udp_blocked,
     ];
 
     let widened: Vec<jlong> = values.iter().map(|v| *v as jlong).collect();

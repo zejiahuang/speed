@@ -195,7 +195,7 @@ default to the `github-hosts` hosts document; root mode remains pinned to the Wa
 | Source | Shape | Size | Used by |
 | --- | --- | --- | --- |
 | `github-hosts` — **VPN / proxy default** | hosts | fetched at runtime | VPN / proxy mode; fallback for root |
-| `Watt Toolkit` — optional / **root pin** | `<dial name or address> <TAB> <original domain>` | snapshot in this repository, 144 rules, refreshed daily | Root mode; selectable in VPN / proxy mode |
+| `Watt Toolkit` — optional / **root pin** | `<dial name or address> <TAB> <original domain>` + ordered policy | snapshot in this repository: 175 dial rows and 57 root HTTP policies, refreshed daily | Root mode; selectable in VPN / proxy mode |
 | `HelloGitHub (GitHub520)` — optional | hosts | fetched at runtime | VPN / proxy mode; fallback for root |
 | Custom source / local file | any | whatever you import | VPN / proxy mode |
 
@@ -213,15 +213,26 @@ only when the snapshot changed. Changes to the converter, its tests or the workf
 immediate validation. A feed failure, non-JSON body, oversized response or suspicious drop in usable rules fails the
 run and leaves the previous snapshot in place.
 
-**This is a conservative conversion, not a copy of the Watt client.** Only `ProxyType=0` entries with whole-domain
-matches (`*.example.com` covers subdomains only) are converted, and output remains
-`<dial name or public address> <TAB> <original domain>`. Redirects, path-scoped entries, incompatible proxy types
-and upstreams that land inside another emitted rule are not forced through; earlier specific rules win over later
-broad ones. Watt's ignore-certificate-verification, fake-SNI and fake-User-Agent settings are never copied into the
-app's configuration, so some entries that work in Watt through relaxed TLS will still validate certificates here
-and may fail. When the upstream field is a **dial name**, only root mode's MITM terminates TLS and rewrites the SNI
-to it. VPN / proxy mode leave TLS intact and the client still shakes hands with the original domain. **Root mode is
-the complete form of this list, but its rule count is not a promise of every Watt feature.**
+**Watt rules support paths and TLS settings in root mode, but this is not the Watt client.** The converter still
+emits every dialable local entry as `<dial name or public address> <TAB> <original domain>` as a coarse fallback for
+all data planes. It also compiles official `ProxyType=0` (Local) and `ProxyType=1` (Redirect) entries into an ordered
+policy carried by the snapshot's `detour-watt-policy-v1` directive. **Only root mode's TLS-terminating proxy
+interprets it, currently for HTTP/1.1 only**; VPN mode, proxy mode and other rule sources do not. Plain HTTP/1.1
+requests select the first matching root and then its first matching child in official order. Path-scoped entries
+apply only on those paths; other paths keep the parent or ordinary dialling. Redirect rewrites the target host and
+path prefix inside the local reverse proxy; it is not a 302 returned to the browser.
+
+The policy preserves the scope of official `IgnoreSSLCertVerification`, `FakeServerName` and `FakeUserAgent`:
+ignoring verification relaxes only an **upstream certificate name mismatch** on a matched rule; chain, validity and
+other checks remain. Root mode already accepts any upstream certificate while terminating TLS, so that flag is
+mainly provenance. `FakeServerName` may name a literal host, keep the requested name (`@domain`) or omit SNI when
+empty. `FakeUserAgent` supports `${origin}` substitution and changes only the HTTP/1.1 `User-Agent` sent upstream.
+These are **high-risk compatibility settings scoped to their rules**, not global switches, and they never disable
+the client's validation of the local root certificate. `ServerAccelerate` depends on Watt's server-side token and
+is not implemented. Wildcards, redirect targets, header injection and invalid TLS templates are checked during
+conversion or loading; conflicts, self/loopback upstreams, mixed matchers and names claimed by other rules are
+conservatively skipped. HTTP/2, HTTP/3/QUIC, upgrades other than WebSocket, and VPN/proxy modes without TLS
+interception are outside the guarantee. **The rule count is not a promise of every Watt feature.**
 
 **Three cautions for the optional HelloGitHub source:** its primary address is `raw.hellogithub.com`, and the mirror is only another endpoint for the same upstream document, not a replacement for maintaining it; **the server is scheduled to expire on 2026-12-31**, after which you should choose another source; and **the licence is CC BY-NC-ND 4.0** (no commercial use, no derivatives), so this project does not make it the default or merge its hosts data into this repository. The app references the document **by URL at runtime** and does not bundle its contents into the APK.
 
