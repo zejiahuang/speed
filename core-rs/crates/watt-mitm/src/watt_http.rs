@@ -370,7 +370,10 @@ mod tests {
 
     #[test]
     fn parses_request_and_keeps_pipelined_bytes() {
-        let raw = b"GET /a?b=1 HTTP/1.1\r\nHost: Example.com:443\r\nUser-Agent: old\r\n\r\nBODY";
+        // parse_request takes the header block and already-separated leftover,
+        // exactly as read_request calls it. Bytes after the blank line belong
+        // to leftover, not to the header input.
+        let raw = b"GET /a?b=1 HTTP/1.1\r\nHost: Example.com:443\r\nUser-Agent: old\r\n\r\n";
         let req = parse_request(raw, b"BODY".to_vec()).unwrap();
         assert_eq!(req.target, "/a?b=1");
         assert_eq!(req.host, "example.com");
