@@ -153,7 +153,7 @@ fun EgressStatusCard(modifier: Modifier = Modifier) {
                 Text(
                     text = stringResource(
                         R.string.flight_summary,
-                        dev.detour.core.MAX_FLIGHT_RECORDS,
+                        Kernel.MAX_FLIGHT_RECORDS,
                         stats?.connectionsDropped ?: 0L,
                     ),
                     style = MaterialTheme.typography.labelSmall,
