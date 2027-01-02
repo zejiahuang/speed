@@ -68,6 +68,7 @@ import dev.detour.core.BuildFlags
 import dev.detour.core.DetourVpnService
 import dev.detour.core.Kernel
 import dev.detour.core.KernelState
+import dev.detour.core.MAX_BACKUP_EXITS
 import dev.detour.core.Optimise
 import dev.detour.core.Prefs
 import dev.detour.core.PowerMode
