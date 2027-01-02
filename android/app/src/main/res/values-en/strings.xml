@@ -464,6 +464,13 @@
     <string name="rules_healing_state_stale">Origin expired</string>
     <string name="rules_healing_state_probing">Probing</string>
     <string name="rules_healing_state">State: %1$s</string>
+    <string name="rules_healing_last_failure">Last failure: %1$s</string>
+    <string name="rules_healing_failure_timeout">Timed out</string>
+    <string name="rules_healing_failure_certificate">Certificate mismatch</string>
+    <string name="rules_healing_failure_refused">Connection refused</string>
+    <string name="rules_healing_failure_unreachable">Network unreachable</string>
+    <string name="rules_healing_failure_reset">Connection reset</string>
+    <string name="rules_healing_failure_other">Other error</string>
     <!-- Only shown when at least one address is known-bad, so a healthy domain
          stays uncluttered. Both numbers are counts of addresses. -->
     <string name="rules_verdict_domain_bad">%1$d of %2$d addresses unusable</string>

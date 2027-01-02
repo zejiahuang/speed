@@ -1153,4 +1153,21 @@ private fun HealingCandidateDetails(
         style = MaterialTheme.typography.labelSmall,
         color = MaterialTheme.colorScheme.onSurfaceVariant,
     )
+    val lastFailure = candidate.lastFailure
+    if (lastFailure != null) {
+        val reason = when (lastFailure) {
+            "timeout" -> stringResource(R.string.rules_healing_failure_timeout)
+            "certificate" -> stringResource(R.string.rules_healing_failure_certificate)
+            "refused" -> stringResource(R.string.rules_healing_failure_refused)
+            "unreachable" -> stringResource(R.string.rules_healing_failure_unreachable)
+            "reset" -> stringResource(R.string.rules_healing_failure_reset)
+            "other" -> stringResource(R.string.rules_healing_failure_other)
+            else -> lastFailure
+        }
+        Text(
+            stringResource(R.string.rules_healing_last_failure, reason),
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+    }
 }

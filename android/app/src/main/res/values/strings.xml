@@ -464,6 +464,13 @@
     <string name="rules_healing_state_stale">来源过期</string>
     <string name="rules_healing_state_probing">复验中</string>
     <string name="rules_healing_state">状态：%1$s</string>
+    <string name="rules_healing_last_failure">最近失败原因：%1$s</string>
+    <string name="rules_healing_failure_timeout">连接超时</string>
+    <string name="rules_healing_failure_certificate">证书不匹配</string>
+    <string name="rules_healing_failure_refused">连接被拒绝</string>
+    <string name="rules_healing_failure_unreachable">网络不可达</string>
+    <string name="rules_healing_failure_reset">连接被重置</string>
+    <string name="rules_healing_failure_other">其他错误</string>
     <!-- Only shown when at least one address is known-bad, so a healthy domain
          stays uncluttered. Both numbers are counts of addresses. -->
     <string name="rules_verdict_domain_bad">%1$d/%2$d 个地址不可用</string>
