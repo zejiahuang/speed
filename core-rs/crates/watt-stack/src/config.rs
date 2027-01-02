@@ -281,6 +281,9 @@ pub struct StackConfig {
     /// The first matching preference is tried first, with normal failover if
     /// that exit is cooling down. Empty by default, preserving ordered failover.
     pub egress_preferences: Vec<crate::egress::ExitPreference>,
+    /// Transport reported by the platform for new flows. None leaves
+    /// network-scoped preferences inert rather than guessing a network.
+    pub active_network: Option<String>,
 
     /// The resolver that answers names the rule set does not own.
     ///
@@ -369,6 +372,7 @@ impl Default for StackConfig {
             upstream_proxy: None,
             upstream_backups: Vec::new(),
             egress_preferences: Vec::new(),
+            active_network: None,
             dns_upstream: None,
             strict_tunnel: false,
         }

@@ -256,7 +256,8 @@ class DetourVpnService : VpnService() {
      */
     private fun startNetworkRecovery() {
         stopNetworkRecovery()
-        if (!Prefs.of(this).autoRecoverNetwork) return
+        val watchPolicy = Prefs.of(this)
+        if (!watchPolicy.autoRecoverNetwork && !watchPolicy.hasNetworkScopedEgress) return
         val manager = getSystemService(ConnectivityManager::class.java) ?: return
         recoveryArmed = false
         lateinit var callback: ConnectivityManager.NetworkCallback
@@ -279,6 +280,13 @@ class DetourVpnService : VpnService() {
                             recoveryCallback === callback && recoveryEpoch == epoch
                         }
                         if (!stillCurrent) return@launch
+                        if (!Prefs.of(this@DetourVpnService).autoRecoverNetwork) {
+                            // Network-scoped exits follow transport changes even when
+                            // generic crash/network recovery is switched off.
+                            KernelState.log(this@DetourVpnService, KernelState.LogEntry.Level.INFO, TAG, R.string.log_network_recovery)
+                            restart(KernelState.Mode.VPN)
+                            return@launch
+                        }
                         val status = KernelState.status.value
                         val now = SystemClock.elapsedRealtime()
                         if (!NetworkRecoveryPolicy.mayRestart(
@@ -346,6 +354,27 @@ class DetourVpnService : VpnService() {
         }
     }
 
+    /** Classify the live non-VPN Internet transport for exit preferences. */
+    private fun activeTransportLabel(): String? {
+        val manager = getSystemService(ConnectivityManager::class.java) ?: return null
+        val candidates = runCatching { manager.allNetworks }.getOrNull()?.toList() ?: return null
+        val transports = candidates.mapNotNull { network ->
+            val caps = runCatching { manager.getNetworkCapabilities(network) }.getOrNull() ?: return@mapNotNull null
+            if (caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN) ||
+                !caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)) return@mapNotNull null
+            when {
+                caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) -> "wifi"
+                caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) -> "ethernet"
+                caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) -> "cellular"
+                else -> "other"
+            }
+        }
+        return transports.firstOrNull { it == "ethernet" }
+            ?: transports.firstOrNull { it == "wifi" }
+            ?: transports.firstOrNull { it == "cellular" }
+            ?: transports.firstOrNull()
+    }
+
     /**
      * The mode that needs neither TUN nor root.
      *
@@ -405,7 +434,7 @@ class DetourVpnService : VpnService() {
         // recorded as "what the engine is using": two calls to
         // [Prefs.kernelSettingsJson] are two snapshots, and a row edited between
         // them would be recorded as applied when the kernel never saw it.
-        val settings = prefs.kernelSettingsJson(mtu)
+        val settings = prefs.kernelSettingsJson(mtu, activeTransportLabel())
 
         // The protector is the whole reason this C ABI exists: it is how the
         // kernel's own upstream sockets stay out of the tunnel it just created.

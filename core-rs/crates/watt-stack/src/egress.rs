@@ -43,12 +43,22 @@ pub struct ExitPreference {
     /// Normalised, lower-case domain suffixes. A plain `example.com` also
     /// covers its subdomains; a leading `*.` is accepted as the same spelling.
     pub domains: Vec<String>,
+    /// Empty means every network. Otherwise only these lower-case transport
+    /// labels (`wifi`, `cellular`, `ethernet`, `vpn`, `other`) may use it.
+    pub networks: Vec<String>,
 }
 
 impl ExitPreference {
     /// Validate and normalise one preference. Invalid domains are skipped
     /// individually; a preference with no usable domain is discarded.
     pub fn new(exit: usize, domains: &[String]) -> Option<Self> {
+        Self::new_with_networks(exit, domains, &[])
+    }
+
+    /// A preference may be scoped by observed domain, active network, or both.
+    /// An empty network list means any network; an empty domain list means any
+    /// observed destination name (including address-only flows).
+    pub fn new_with_networks(exit: usize, domains: &[String], networks: &[String]) -> Option<Self> {
         if exit >= 32 {
             return None;
         }
@@ -60,13 +70,37 @@ impl ExitPreference {
                 }
             }
         }
-        if normalized.is_empty() {
+        let mut normalized_networks = Vec::new();
+        for raw in networks.iter().take(8) {
+            let network = raw.trim().to_ascii_lowercase();
+            if matches!(network.as_str(), "wifi" | "cellular" | "ethernet" | "vpn" | "other")
+                && !normalized_networks.contains(&network)
+            {
+                normalized_networks.push(network);
+            }
+        }
+        if normalized.is_empty() && normalized_networks.is_empty() {
             return None;
         }
         Some(Self {
             exit,
             domains: normalized,
+            networks: normalized_networks,
         })
+    }
+
+    /// Network scoping is an additional constraint, never a guess. A scoped
+    /// rule is inert while the platform has not reported an active network.
+    pub fn matches_network(&self, active: Option<&str>) -> bool {
+        self.networks.is_empty()
+            || active.is_some_and(|network| self.networks.iter().any(|item| item == network))
+    }
+
+    /// A flow matches when its observed name satisfies the domain side (if any)
+    /// and the current transport satisfies the network side (if any).
+    pub fn matches_flow(&self, host: Option<&str>, active_network: Option<&str>) -> bool {
+        self.matches_network(active_network)
+            && (self.domains.is_empty() || host.is_some_and(|name| self.matches(name)))
     }
 
     /// True for the domain itself and every subdomain beneath it. Matching is
@@ -165,6 +199,7 @@ pub struct EgressPool {
     preferences: Vec<ExitPreference>,
     next_trial: u64,
     events: Vec<ExitEvent>,
+    active_network: Option<String>,
 }
 
 impl EgressPool {
@@ -220,7 +255,16 @@ impl EgressPool {
             preferences,
             next_trial: 1,
             events: Vec::new(),
+            active_network: None,
         }
+    }
+
+    /// Update the transport label used for network-scoped preferences. This
+    /// affects only new flow selection; established flows are never moved.
+    pub fn set_active_network(&mut self, network: Option<&str>) {
+        self.active_network = network.map(str::to_ascii_lowercase).filter(|value| {
+            matches!(value.as_str(), "wifi" | "cellular" | "ethernet" | "vpn" | "other")
+        });
     }
 
     pub fn is_empty(&self) -> bool {
@@ -283,7 +327,7 @@ impl EgressPool {
             .preferences
             .iter()
             .filter(|preference| {
-                host.is_some_and(|name| preference.matches(name))
+                preference.matches_flow(host, self.active_network.as_deref())
                     && excluded & (1u32 << preference.exit) == 0
             })
             .map(|preference| preference.exit)
@@ -646,5 +690,38 @@ mod tests {
             EgressPool::new_with_preferences(None, &[proxy(2)], &prefs);
         assert!(orphan.is_empty());
         assert_eq!(orphan.select_for(now, 0, Some("example.com")), None);
+    }
+
+    #[test]
+    fn network_scoped_preferences_only_apply_on_the_reported_transport() {
+        let now = Instant::now();
+        let prefs = vec![ExitPreference::new_with_networks(1, &[], &["WiFi".into()]).unwrap()];
+        let mut pool = EgressPool::new_with_preferences(Some(proxy(1)), &[proxy(2)], &prefs);
+        assert_eq!(pool.select_for(now, 0, None), Some(0), "unknown transport is inert");
+        pool.set_active_network(Some("cellular"));
+        assert_eq!(pool.select_for(now, 0, None), Some(0));
+        pool.set_active_network(Some("wifi"));
+        assert_eq!(pool.select_for(now, 0, None), Some(1));
+        pool.set_active_network(Some("not-a-transport"));
+        assert_eq!(pool.select_for(now, 0, None), Some(0));
+    }
+
+    #[test]
+    fn domain_and_network_constraints_must_both_match() {
+        let now = Instant::now();
+        let prefs = vec![ExitPreference::new_with_networks(
+            1,
+            &["work.example".into()],
+            &["ethernet".into(), "wifi".into()],
+        )
+        .unwrap()];
+        let mut pool = EgressPool::new_with_preferences(Some(proxy(1)), &[proxy(2)], &prefs);
+        pool.set_active_network(Some("cellular"));
+        assert_eq!(pool.select_for(now, 0, Some("api.work.example")), Some(0));
+        pool.set_active_network(Some("wifi"));
+        assert_eq!(pool.select_for(now, 0, Some("api.work.example")), Some(1));
+        assert_eq!(pool.select_for(now, 0, Some("other.example")), Some(0));
+        assert_eq!(pool.select_for(now, 0, None), Some(0));
+        assert!(ExitPreference::new_with_networks(1, &[], &["guess".into()]).is_none());
     }
 }

@@ -963,11 +963,12 @@ impl TcpRelay {
 
         let verdicts = Verdicts::new();
         let certificate_check = config.certificate_check;
-        let egress = EgressPool::new_with_preferences(
+        let mut egress = EgressPool::new_with_preferences(
             config.upstream_proxy.clone(),
             &config.upstream_backups,
             &config.egress_preferences,
         );
+        egress.set_active_network(config.active_network.as_deref());
         let mut device = QueueDevice::new(config.mtu);
         let mut iface_config = IfaceConfig::new(HardwareAddress::Ip);
         iface_config.random_seed = seed;

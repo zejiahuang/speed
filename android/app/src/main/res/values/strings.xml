@@ -262,6 +262,8 @@
     <string name="settings_egress_pref_domains">域名或域名组</string>
     <string name="settings_egress_pref_domains_placeholder">例如 corp.example.com、*.example.org</string>
     <string name="settings_egress_pref_domains_hint">逗号、空格或分号分隔，包含子域名；仅支持 ASCII 域名，不要填写 URL、IP 或端口。</string>
+    <string name="settings_egress_pref_networks">仅在这些网络生效（可选）</string>
+    <string name="settings_egress_pref_networks_hint">可填 wifi、cellular、ethernet、vpn、other；留空表示所有网络。与域名同时填写时两者都需匹配；只填网络时该网络的新连接优先走此出口。未识别的网络不匹配。</string>
     <string name="settings_egress_pref_domains_invalid">没有可用的域名，请检查格式</string>
     <string name="settings_upstream_backup_remove">删除此备用出口</string>
     <string name="settings_upstream_backup_number">备用出口 %1$d</string>

@@ -708,6 +708,12 @@ class Prefs internal constructor(private val store: SharedPreferences) {
      */
     val upstreamProxyActive: Boolean get() = upstreamProxyEnabled && upstreamProxyConfigured
 
+    /** Network-scoped rules need a kernel rebuild when the transport changes. */
+    val hasNetworkScopedEgress: Boolean get() =
+        upstreamProxyActive && egressPreferences.any {
+            EgressPreferenceRules.networks(it.networksText).isNotEmpty()
+        }
+
     /**
      * Default-deny mode for public traffic. Unlike [upstreamProxyEnabled] this
      * is always sent to the kernel, even when no exit is configured or enabled:
@@ -888,7 +894,7 @@ class Prefs internal constructor(private val store: SharedPreferences) {
      * tunnel. Passing the value in is how the caller pins it. The default is for
      * callers that only want a report and have no interface to agree with.
      */
-    fun kernelSettingsJson(pinnedMtu: Int = mtu): String = buildString {
+    fun kernelSettingsJson(pinnedMtu: Int = mtu, activeNetwork: String? = null): String = buildString {
         append('{')
         append("\"mtu\":").append(pinnedMtu)
         append(",\"connect_timeout_seconds\":").append(connectTimeoutSeconds)
@@ -913,6 +919,9 @@ class Prefs internal constructor(private val store: SharedPreferences) {
         // Always present, including when the exit below is absent or disabled:
         // strict mode fails closed rather than evaporating with its upstream.
         append(",\"strict_tunnel\":").append(strictTunnel)
+        if (activeNetwork != null) {
+            append(",\"active_network\":").append(JSONObject.quote(activeNetwork))
+        }
         // The upstream exit, and **only while it is in use**. The document is what
         // the kernel acts on, so "switched off" has to mean the keys are absent
         // rather than a flag the kernel would have to learn about: a key that is
@@ -961,18 +970,28 @@ class Prefs internal constructor(private val store: SharedPreferences) {
                     val exit = EgressPreferenceRules.exitIndex(preference.exitId, usableIds)
                         ?: return@mapNotNull null
                     val domains = EgressPreferenceRules.domains(preference.domainsText)
-                    if (domains.isEmpty()) null else exit to domains
+                    val networks = EgressPreferenceRules.networks(preference.networksText)
+                    if (domains.isEmpty() && networks.isEmpty()) null else Triple(exit, domains, networks)
                 }
                 if (preferences.isNotEmpty()) {
                     append(",\"egress_preferences\":[")
-                    preferences.forEachIndexed { index, (exit, domains) ->
+                    preferences.forEachIndexed { index, (exit, domains, networks) ->
                         if (index > 0) append(',')
                         append("{\"exit\":").append(exit).append(",\"domains\":[")
                         domains.forEachIndexed { at, domain ->
                             if (at > 0) append(',')
                             append(JSONObject.quote(domain))
                         }
-                        append("]}")
+                        append("]")
+                        if (networks.isNotEmpty()) {
+                            append(",\"networks\":[")
+                            networks.forEachIndexed { at, network ->
+                                if (at > 0) append(',')
+                                append(JSONObject.quote(network))
+                            }
+                            append(']')
+                        }
+                        append('}')
                     }
                     append(']')
                 }

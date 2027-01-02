@@ -19,6 +19,8 @@ data class EgressPreference(
     val id: String = UUID.randomUUID().toString(),
     val exitId: String = PRIMARY_EXIT_ID,
     val domainsText: String = "",
+    /** Comma/space separated transport labels. Blank means any network. */
+    val networksText: String = "",
 )
 
 /** Pure validation shared by the settings document and local persistence. */
@@ -63,6 +65,12 @@ internal object EgressPreferenceRules {
         val backup = usableBackupIds.indexOf(exitId)
         return if (backup >= 0) backup + 1 else null
     }
+
+    private val supportedNetworks = setOf("wifi", "cellular", "ethernet", "vpn", "other")
+
+    fun networks(raw: String): List<String> =
+        raw.split(separators).map { it.trim().lowercase(Locale.ROOT) }
+            .filter { it in supportedNetworks }.distinct().take(8)
 }
 
 /** Local persistence only; no preference is exported as a backup credential. */
@@ -79,6 +87,7 @@ internal object EgressPreferenceCodec {
                         id = item.optString("id").ifBlank { UUID.randomUUID().toString() },
                         exitId = item.optString("exitId").ifBlank { PRIMARY_EXIT_ID },
                         domainsText = item.optString("domains"),
+                        networksText = item.optString("networks"),
                     ),
                 )
             }
@@ -96,6 +105,7 @@ internal object EgressPreferenceCodec {
                     .put("id", preference.id)
                     .put("exitId", preference.exitId)
                     .put("domains", preference.domainsText),
+                    .put("networks", preference.networksText),
             )
         }
         return array.toString()

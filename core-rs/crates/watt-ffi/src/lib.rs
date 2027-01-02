@@ -743,16 +743,27 @@ pub(crate) fn apply_settings(mut config: StackConfig, json: &str) -> StackConfig
                         .collect()
                 })
                 .unwrap_or_default();
-            match exit.and_then(|exit| watt_stack::egress::ExitPreference::new(exit, &domains)) {
+            let networks: Vec<String> = entry
+                .get("networks")
+                .and_then(|v| v.as_array())
+                .map(|values| {
+                    values
+                        .iter()
+                        .filter_map(|value| value.as_str().map(str::to_string))
+                        .collect()
+                })
+                .unwrap_or_default();
+            match exit.and_then(|exit| watt_stack::egress::ExitPreference::new_with_networks(exit, &domains, &networks)) {
                 Some(preference) => preferences.push(preference),
                 None => log::warn!(
-                    "watt: egress preference #{} was ignored — it needs an exit index below 32 and at least one valid domain suffix",
+                    "watt: egress preference #{} was ignored — it needs an exit index below 32 and a valid domain suffix or network label",
                     index + 1
                 ),
             }
         }
         config.egress_preferences = preferences;
     }
+    config.active_network = text("active_network").map(|value| value.trim().to_ascii_lowercase());
 
     if let Some(url) = text("dns_upstream_url") {
         // The upstream resolver, for names the rule set does not own. As with the

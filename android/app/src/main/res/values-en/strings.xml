@@ -262,6 +262,8 @@
     <string name="settings_egress_pref_domains">Domains or domain groups</string>
     <string name="settings_egress_pref_domains_placeholder">e.g. corp.example.com, *.example.org</string>
     <string name="settings_egress_pref_domains_hint">Separate with commas, spaces or semicolons. Subdomains are included. ASCII domain names only; no URLs, IP addresses or ports.</string>
+    <string name="settings_egress_pref_networks">Only on these networks (optional)</string>
+    <string name="settings_egress_pref_networks_hint">wifi, cellular, ethernet, vpn or other; blank means any network. When both domains and networks are set, both must match. A network-only rule prefers this exit for new flows on that transport. Unrecognised transports never match.</string>
     <string name="settings_egress_pref_domains_invalid">No usable domain names. Check the format</string>
     <string name="settings_upstream_backup_remove">Remove this backup exit</string>
     <string name="settings_upstream_backup_number">Backup exit %1$d</string>

@@ -1207,6 +1207,9 @@ fun SettingsScreen(
                             }
                             val domains = EgressPreferenceRules.domains(preference.domainsText)
                             val invalidDomains = preference.domainsText.isNotBlank() && domains.isEmpty()
+                            val networks = EgressPreferenceRules.networks(preference.networksText)
+                            val invalidNetworks = preference.networksText.isNotBlank() && networks.isEmpty()
+                            val emptyScope = domains.isEmpty() && networks.isEmpty()
                             OutlinedTextField(
                                 value = preference.domainsText,
                                 onValueChange = { value ->
@@ -1219,7 +1222,7 @@ fun SettingsScreen(
                                 placeholder = {
                                     Text(stringResource(R.string.settings_egress_pref_domains_placeholder))
                                 },
-                                isError = invalidDomains,
+                                isError = invalidDomains || emptyScope,
                                 supportingText = {
                                     Text(
                                         if (invalidDomains) {
@@ -1230,6 +1233,27 @@ fun SettingsScreen(
                                     )
                                 },
                                 maxLines = 3,
+                            )
+                            OutlinedTextField(
+                                value = preference.networksText,
+                                onValueChange = { value ->
+                                    prefs.updateEgressPreference(index) { it.copy(networksText = value) }
+                                },
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = spacing.lg),
+                                label = { Text(stringResource(R.string.settings_egress_pref_networks)) },
+                                isError = invalidNetworks || emptyScope,
+                                supportingText = {
+                                    Text(
+                                        if (invalidNetworks || emptyScope) {
+                                            stringResource(R.string.settings_egress_pref_networks_hint)
+                                        } else {
+                                            stringResource(R.string.settings_egress_pref_networks_hint)
+                                        },
+                                    )
+                                },
+                                maxLines = 2,
                             )
                         }
                         if (prefs.egressPreferences.size < MAX_EGRESS_PREFERENCES) {
