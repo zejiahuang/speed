@@ -104,7 +104,7 @@ internal object EgressPreferenceCodec {
                 JSONObject()
                     .put("id", preference.id)
                     .put("exitId", preference.exitId)
-                    .put("domains", preference.domainsText),
+                    .put("domains", preference.domainsText)
                     .put("networks", preference.networksText),
             )
         }
