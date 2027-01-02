@@ -37,7 +37,9 @@ pub struct WattRule {
     pub kind: WattKind,
     /// Host selectors used to find a root (and to validate origins).
     pub hosts: Vec<String>,
-    /// Full `https://host/path*` patterns; `*` does not cross a dot.
+    /// Full `https://host/path*` patterns; an internal `*` stays within one
+    /// path segment (it does not cross `/` or `.`). A trailing `*` is a
+    /// suffix wildcard, but it may only extend a path at a segment boundary.
     pub url_patterns: Vec<String>,
     /// A plain-host rule applies to every path on the host.
     pub host_level: bool,
@@ -128,9 +130,11 @@ impl WattPolicy {
     pub fn match_rule(&self, host: &str, url: &str) -> Option<&WattRule> {
         let root = self.rules.iter().enumerate().find(|(_, rule)| {
             rule.parent.is_none()
-                && rule.host_level
-                && rule.hosts.iter().any(|p| host_pattern_matches(p, host))
-                && (rule.host_level || rule.url_patterns.iter().any(|p| url_pattern_matches(p, url)))
+                && if rule.host_level {
+                    rule.hosts.iter().any(|p| host_pattern_matches(p, host))
+                } else {
+                    rule.url_patterns.iter().any(|p| url_pattern_matches(p, url))
+                }
         });
         let Some((index, rule)) = root else {
             // A host-level child whose parent covers a different host is still a
@@ -210,9 +214,13 @@ pub fn host_pattern_matches(pattern: &str, host: &str) -> bool {
     }
 }
 
-/// Prefix-anchored, case-insensitive Watt URL glob. `*` matches zero or more
-/// characters other than `.`. No regex engine or backtracking blow-up: the
-/// memo table has one entry per pattern/text position.
+/// Prefix-anchored, case-insensitive Watt URL glob. An internal `*` matches
+/// zero or more characters in one path segment (not `/` or `.`). A trailing
+/// `*` may match the remaining path when it is already at a segment boundary
+/// (preceded by `/`) or when the suffix itself starts at one; it never widens
+/// `/comment*` into `/comments/...`. A literal pattern remains a plain prefix,
+/// so `/app` also matches `/application`. No regex engine or backtracking
+/// blow-up: the memo table has one entry per pattern/text position.
 pub fn url_pattern_matches(pattern: &str, url: &str) -> bool {
     let p: Vec<u8> = pattern.bytes().map(|b| b.to_ascii_lowercase()).collect();
     let t: Vec<u8> = url.bytes().map(|b| b.to_ascii_lowercase()).collect();
@@ -223,10 +231,15 @@ pub fn url_pattern_matches(pattern: &str, url: &str) -> bool {
         if memo[pi][ti] != -1 {
             return memo[pi][ti] == 1;
         }
-        let ok = if p[pi] == b'*' {
+        let ok = if p[pi] == b'*' && pi + 1 == p.len() {
+            // A trailing wildcard must either be a whole-segment suffix
+            // (`/app/*`) or begin an extension at a path boundary
+            // (`/comment*` matching `/comment/edit`, not `/comments/1`).
+            pi > 0 && p[pi - 1] == b'/' || ti == t.len() || matches!(t[ti], b'/' | b'?' | b'#')
+        } else if p[pi] == b'*' {
             let mut k = ti;
             let mut found = go(p, t, pi + 1, ti, memo);
-            while !found && k < t.len() && t[k] != b'.' {
+            while !found && k < t.len() && t[k] != b'/' && t[k] != b'.' {
                 k += 1;
                 found = go(p, t, pi + 1, k, memo);
             }
