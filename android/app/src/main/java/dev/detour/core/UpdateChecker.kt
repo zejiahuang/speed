@@ -286,6 +286,9 @@ object UpdateChecker {
                     connection.disconnect()
                 }
             }
+            // Keeps the try expression typed as Result: every successful path
+            // above returns, and the loop only exits by throwing.
+            throw IllegalStateException("unreachable update redirect loop")
         } catch (err: UpdateRedirectPolicy.Rejected) {
             val message = when (err.kind) {
                 UpdateRedirectPolicy.Rejected.Kind.INSECURE -> R.string.err_update_redirect_insecure
