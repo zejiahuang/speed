@@ -86,15 +86,13 @@
 
 pub mod config;
 pub mod dns;
-pub mod discovery;
 pub mod doh;
+pub mod egress;
 pub mod engine;
 pub mod flow;
-pub mod healing;
 pub mod packet;
 pub mod planner;
 pub mod poller;
-mod recovery;
 pub mod sni;
 pub mod tcp;
 pub mod udp;
@@ -103,15 +101,9 @@ pub mod upstream_proxy;
 pub mod verify;
 
 pub use config::{DestinationOverride, StackConfig, Stats};
-pub use discovery::{DiscoveredAddress, Discovery, DiscoveryEvent};
 pub use doh::{DohCounters, DohEndpoint, DohResolver};
 pub use engine::{open_tun_unprotected, Engine, FlowSnapshot};
 pub use flow::{FlowKey, ObservationCache};
-pub use healing::{
-    AdmissionReason, AttemptResult, CandidatePool, CandidateSnapshot, CandidateState,
-    DomainSnapshot, FailureCount, FailureKind, HealingConfig, LookupGrant, ObserveOutcome,
-    Origin, ProbeClaim, ProbeOutcome, SelectionReason,
-};
 pub use planner::{Decision, Planner};
 pub use poller::{PollEvent, Poller};
 pub use sni::Sni;

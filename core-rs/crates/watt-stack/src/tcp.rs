@@ -37,42 +37,15 @@ use smoltcp::wire::{HardwareAddress, IpAddress, IpCidr, IpListenEndpoint};
 use watt_rules::{Family, Outcome};
 
 use crate::config::{StackConfig, Stats};
-use crate::discovery::{ttl_duration, Discovery, DiscoveryEvent};
+use crate::egress::{EgressPool, EXIT_COOLDOWN};
 use crate::flow::FlowKey;
-use crate::healing::{
-    AdmissionReason, AttemptResult, CandidatePool, DomainSnapshot, FailureKind, HealingConfig,
-    LookupGrant,
-};
 use crate::packet::{self, PROTO_TCP};
 use crate::planner::Planner;
 use crate::poller::{Poller, INTEREST_READ, INTEREST_WRITE};
-use crate::recovery::ProbeRecovery;
 use crate::sni;
 use crate::upstream::{is_retryable, ConnectState, Protector, UpstreamSocket};
-use crate::upstream_proxy::{Handshake, ProxyConfig, Step};
+use crate::upstream_proxy::{Handshake, Step};
 use crate::verify::{self, Verdicts};
-
-/// How long an address proposed by the current route counts as a fresh origin.
-/// Each new flow refreshes it; a name that stops resolving drops out on its own.
-const ROUTING_ORIGIN: &str = "routing";
-const ROUTING_ORIGIN_TTL: Duration = Duration::from_secs(300);
-
-/// Start encrypted candidate discovery only when the health pool grants a
-/// lookup lease. The lease is released when the job finishes or times out; if
-/// no transport could even be queued it is released immediately.
-fn request_discovery(
-    healing: &mut CandidatePool,
-    discovery: &mut Discovery,
-    name: &str,
-    now_ms: u64,
-) {
-    if matches!(healing.begin_lookup(name, now_ms), LookupGrant::Granted) {
-        let timeout_ms = healing.config().lookup_lease_ms;
-        if !discovery.start(name, now_ms, timeout_ms) {
-            healing.finish_lookup(name, now_ms);
-        }
-    }
-}
 
 /// Bytes moved in one relay step per direction.
 const RELAY_CHUNK: usize = 16 * 1024;
@@ -248,6 +221,10 @@ struct Upstream {
     /// keeps a proxy-side failure out of the address health table and stops a
     /// cut line from claiming the destination answered.
     handshake: Option<Handshake>,
+    /// Index into the relay's egress pool for a proxied dial, or `None` for a
+    /// direct/local dial. Kept until the dial leaves the window so its outcome
+    /// can be charged to the exit that actually carried (or failed) it.
+    exit: Option<usize>,
 }
 
 /// One relayed TCP connection.
@@ -261,6 +238,10 @@ struct TcpFlow {
     /// Monotonic. It only ever moves forward, so every candidate is dialled at
     /// most once even as the window reorders failures out from under it.
     next_candidate: usize,
+    /// Exits that already failed this flow. A failed exit is skipped on the
+    /// next launch while the candidate pointer rewinds to retry the same
+    /// destination through the remaining exits.
+    failed_exits: u32,
     steered: bool,
     reason: &'static str,
     /// The in-flight dial window, at most `Tuning::race_width` entries.
@@ -504,6 +485,7 @@ impl TcpFlow {
             key,
             candidates,
             next_candidate: 0,
+            failed_exits: 0,
             steered,
             reason,
             upstreams: Vec::new(),
@@ -654,21 +636,6 @@ impl TcpFlow {
                 None => 1,        // not checked, or checked and inconclusive
                 Some(false) => 2, // checked and did not cover it
             }
-        });
-    }
-
-    /// Put measured-healthy candidates first, leaving everything the pool has
-    /// not measured at the back in the route's original order. Quarantined and
-    /// stale addresses are deliberately kept in the list: health decides order,
-    /// never existence, so a wrong measurement cannot delete the last route.
-    fn order_by_health(&mut self, rank: &[SocketAddr]) {
-        if rank.is_empty() {
-            return;
-        }
-        self.candidates.sort_by_key(|candidate| {
-            rank.iter()
-                .position(|ranked| ranked == candidate)
-                .unwrap_or(usize::MAX)
         });
     }
 
@@ -825,27 +792,10 @@ pub struct TcpRelay {
     verdicts: Verdicts,
     /// Whether the certificate check runs at all. See `StackConfig`.
     certificate_check: bool,
-    /// The upstream exit every public TCP flow is handed to, when one is set.
-    ///
-    /// Held here rather than in [`Tuning`] because it owns strings and `Tuning`
-    /// is `Copy`, and copied out of the config once at construction so a
-    /// settings reload cannot change the exit under a running flow.
-    ///
-    /// See [`StackConfig::upstream_proxy`] for what it is for, and
-    /// [`TcpRelay::open_race`] for which flows it carries and why the rest are
-    /// left alone.
-    upstream_proxy: Option<ProxyConfig>,
-    /// Per-domain address health measured from real dials. This is an ordering
-    /// hint only and is never consulted to decide that a flow has no route.
-    healing: CandidatePool,
-    /// Encrypted candidate lookups for names the pool has already admitted.
-    /// Transport work runs off-thread; answers enter the same health pool as
-    /// routing hints and measured dials, tagged with their provider and TTL.
-    discovery: Discovery,
-    /// Low-priority background revalidation of quarantined addresses. At most
-    /// `max_concurrent_probes` detached handshakes run at once; results enter
-    /// the health pool only through the lease-checked scheduler.
-    recovery: ProbeRecovery,
+    /// Ordered upstream exits and their circuit state. Held here rather than in
+    /// `Tuning` because it owns strings, and copied out of the config once at
+    /// construction so a settings reload cannot change exits under live flows.
+    egress: EgressPool,
 }
 
 impl std::fmt::Debug for TcpRelay {
@@ -889,7 +839,7 @@ impl TcpRelay {
 
         let verdicts = Verdicts::new();
         let certificate_check = config.certificate_check;
-        let upstream_proxy = config.upstream_proxy.clone();
+        let egress = EgressPool::new(config.upstream_proxy.clone(), &config.upstream_backups);
         let mut device = QueueDevice::new(config.mtu);
         let mut iface_config = IfaceConfig::new(HardwareAddress::Ip);
         iface_config.random_seed = seed;
@@ -924,10 +874,7 @@ impl TcpRelay {
             dialing: 0,
             verdicts,
             certificate_check,
-            upstream_proxy,
-            healing: CandidatePool::new(HealingConfig::default()),
-            discovery: Discovery::new(),
-            recovery: ProbeRecovery::new(),
+            egress,
         }
     }
 
@@ -936,94 +883,6 @@ impl TcpRelay {
         // `smoltcp` counts milliseconds in an `i64`; the clamp keeps a clock that
         // jumped forward from wrapping the timestamp into the past.
         SmolInstant::from_millis(millis.min(i64::MAX as u128) as i64)
-    }
-
-    fn monotonic_ms(&self, now: Instant) -> u64 {
-        now.saturating_duration_since(self.epoch)
-            .as_millis()
-            .min(u64::MAX as u128) as u64
-    }
-
-    /// Remember the candidates the router is actually considering for a name.
-    /// Only names the planner produced or the client named on the wire reach
-    /// this function, so the pool never grows from speculative domain scans.
-    fn note_candidates(&mut self, name: &str, reason: AdmissionReason, candidates: &[SocketAddr], now: Instant) {
-        let now_ms = self.monotonic_ms(now);
-        self.healing.admit(name, reason, now_ms);
-        for target in candidates {
-            self.healing.observe(name, *target, ROUTING_ORIGIN, ROUTING_ORIGIN_TTL, now_ms);
-        }
-        request_discovery(&mut self.healing, &mut self.discovery, name, now_ms);
-    }
-
-    /// Fold encrypted-resolver answers into the same bounded health pool used
-    /// by real dials. Provider failures are observable at debug level but never
-    /// prevent the existing route hints from being dialled.
-    fn poll_discovery(&mut self, now: Instant) {
-        let now_ms = self.monotonic_ms(now);
-        for event in self.discovery.poll(now_ms) {
-            match event {
-                DiscoveryEvent::Answer { domain, source, outcome } => match outcome {
-                    Ok(addresses) => {
-                        for found in addresses {
-                            self.healing.observe(
-                                &domain,
-                                found.addr,
-                                source,
-                                ttl_duration(found.ttl_secs),
-                                now_ms,
-                            );
-                        }
-                    }
-                    Err(reason) => {
-                        log::debug!("watt: {source} discovery for {domain} failed: {reason}");
-                    }
-                },
-                DiscoveryEvent::Finished { domain } => {
-                    self.healing.finish_lookup(&domain, now_ms);
-                }
-            }
-        }
-    }
-
-    /// Revalidate a few due quarantined addresses without blocking the relay.
-    /// Only a certificate covering the domain restores an address to Healthy;
-    /// failures extend its backoff and inconclusive handshakes defer retry.
-    fn poll_recovery(&mut self, now: Instant) {
-        let now_ms = self.monotonic_ms(now);
-        self.recovery
-            .poll(&mut self.healing, now_ms, self.certificate_check);
-    }
-
-    /// Candidate health for the domain detail view, if the pool has ever seen it.
-    pub(crate) fn candidate_snapshot(&self, host: &str, now: Instant) -> Option<DomainSnapshot> {
-        self.healing.snapshot(host, self.monotonic_ms(now))
-    }
-
-    /// Number of domains currently admitted to the bounded health pool.
-    pub(crate) fn healing_domains(&self) -> usize {
-        self.healing.len()
-    }
-
-    pub(crate) fn healing_snapshots(&self, now: Instant) -> Vec<DomainSnapshot> {
-        self.healing.snapshots(self.monotonic_ms(now))
-    }
-
-    pub(crate) fn healing_now_ms(&self, now: Instant) -> u64 {
-        self.monotonic_ms(now)
-    }
-
-    pub(crate) fn export_healing_state(&self, now: Instant) -> String {
-        self.healing.export_state(self.monotonic_ms(now))
-    }
-
-    pub(crate) fn restore_healing_state(
-        &mut self,
-        json: &str,
-        now: Instant,
-        elapsed_since_save_ms: u64,
-    ) -> Result<usize, &'static str> {
-        self.healing.restore_state(json, self.monotonic_ms(now), elapsed_since_save_ms)
     }
 
     /// Number of relayed connections currently open.
@@ -1242,8 +1101,6 @@ impl TcpRelay {
         out.append(&mut self.device.tx);
 
         self.promote_accepted(now, planner, stats);
-        self.poll_discovery(now);
-        self.poll_recovery(now);
         self.relay(now, planner, protector, stats);
 
         // Pass two: the bytes just queued into the stack's send buffers need a
@@ -1398,14 +1255,6 @@ impl TcpRelay {
 
             if let Some(name) = &host {
                 flow.host = Some(name.clone());
-                let admission = if decision.is_steered() {
-                    AdmissionReason::RuleOwned
-                } else {
-                    AdmissionReason::UserVisited
-                };
-                self.note_candidates(name, admission, &flow.candidates, now);
-                let health_order = self.healing.rank(name, self.monotonic_ms(now));
-                flow.order_by_health(&health_order);
                 if !self.certificate_check {
                     // Off: the flow dials exactly as it did before this existed.
                     self.flows.insert(handle, flow);
@@ -1699,11 +1548,11 @@ impl TcpRelay {
         // `flow.upstreams` mutably, and a method taking `&self` borrows the whole
         // flow. `dst` is captured above for the same reason.
         let name = flow.host.as_deref().unwrap_or("no name observed");
-        let healing_host = flow.host.clone();
-        let mut healing_failures: Vec<(String, SocketAddr, FailureKind)> = Vec::new();
         let candidate_total = flow.candidates.len();
         let mut kept = Vec::with_capacity(flow.upstreams.len());
         let mut removed: Vec<Upstream> = Vec::new();
+        let mut failed_exits: Vec<(usize, &'static str)> = Vec::new();
+        let mut retry_from: Option<usize> = None;
         for (index, mut up) in flow.upstreams.drain(..).enumerate() {
             let why = failures
                 .iter()
@@ -1739,32 +1588,42 @@ impl TcpRelay {
             // bytes or did not is an end-to-end fact about the address either way.
             if up.handshake.is_none() {
                 planner.report_failure(up.target.ip(), now);
-                if let Some(host) = &healing_host {
-                    // A proxy rejection is not evidence about this address;
-                    // only a direct dial's own timeout/refusal is recorded here.
-                    let kind = match why {
-                        "timed out" => FailureKind::Timeout,
-                        "refused" => FailureKind::Refused,
-                        _ => FailureKind::Other,
-                    };
-                    healing_failures.push((host.clone(), up.target, kind));
-                }
+            }
+            if let Some(exit) = up.exit {
+                // The failure belongs to the exit, not to the destination. Mark
+                // it for this flow and rewind the candidate cursor so the same
+                // destination is tried through the next exit instead of being
+                // skipped just because the primary could not be reached.
+                failed_exits.push((exit, why));
+                retry_from = Some(
+                    retry_from.map_or(up.candidate_index, |earliest| earliest.min(up.candidate_index)),
+                );
+                flow.failed_exits |= 1u32 << exit;
             }
             removed.push(up);
+        }
+        if let Some(earliest) = retry_from {
+            flow.next_candidate = flow.next_candidate.min(earliest);
         }
         flow.upstreams = kept;
         for up in removed {
             self.unlink_upstream(&up);
             // `up` is dropped here: `UpstreamSocket::Drop` closes the fd.
         }
-        let now_ms = self.monotonic_ms(now);
-        for (host, target, kind) in healing_failures {
-            self.healing.record_outcome(
-                &host,
-                target,
-                now_ms,
-                AttemptResult::Failure(kind),
-            );
+        // One record per exit per tick, even when a race had several dials in
+        // flight through the same exit. The pool decides when the circuit opens.
+        failed_exits.sort_unstable_by_key(|(exit, _)| *exit);
+        failed_exits.dedup_by_key(|(exit, _)| *exit);
+        for (exit, why) in failed_exits {
+            let address = self.egress.address(exit);
+            let label = self.egress.label(exit).unwrap_or("proxy");
+            if self.egress.record_failure(exit, now, why) {
+                log::warn!(
+                    "watt: upstream exit {label} at {} opened after repeated failure ({why}); skipping it for {}s while other exits remain eligible",
+                    address.map(|address| address.to_string()).unwrap_or_else(|| "unknown address".into()),
+                    EXIT_COOLDOWN.as_secs()
+                );
+            }
         }
     }
 
@@ -1782,7 +1641,22 @@ impl TcpRelay {
         // the flow was carried, and a line that named an address without saying
         // it went through an exit would read as a direct connection this host
         // never made.
-        let proxy = self.upstream_proxy.as_ref().map(|config| config.address);
+        let winner_exit = self
+            .flows
+            .get(&handle)
+            .and_then(|flow| flow.upstreams.get(winner_index))
+            .and_then(|up| up.exit);
+        let proxy = winner_exit.and_then(|index| self.egress.address(index));
+        let exit_label = winner_exit
+            .and_then(|index| self.egress.label(index))
+            .unwrap_or("proxy");
+        if let Some(index) = winner_exit {
+            if self.egress.record_success(index, now) {
+                log::info!(
+                    "watt: upstream exit {exit_label} recovered; circuit closed after a successful handshake"
+                );
+            }
+        }
         let flow = self.flows.get_mut(&handle).expect("checked above");
         let winner_fd = flow.upstreams[winner_index].socket.raw_fd();
         let carried_by_proxy = flow.upstreams[winner_index].handshake.is_some();
@@ -1799,7 +1673,7 @@ impl TcpRelay {
         let losers = flow.upstreams.len().saturating_sub(1);
         match (carried_by_proxy, proxy) {
             (true, Some(address)) => log::info!(
-                "watt: flow {} ({}) upstream connected to {} through the proxy at {address} \
+                "watt: flow {} ({}) upstream connected to {} through the {exit_label} exit at {address} \
                  ({} ms) — closed {losers} loser(s)",
                 flow.key.dst,
                 flow.name(),
@@ -1856,10 +1730,6 @@ impl TcpRelay {
         protector: &mut dyn Protector,
         stats: &mut Stats,
     ) {
-        let healing_now = now
-            .saturating_duration_since(self.epoch)
-            .as_millis()
-            .min(u64::MAX as u128) as u64;
         // The certificate check gates the first dial: while a verdict is pending
         // there is nothing worth dialling. The wait is bounded, so a probe that
         // never answers costs one wait rather than the connection.
@@ -1877,8 +1747,6 @@ impl TcpRelay {
                 // to one that is not. It is still there if the preferred ones
                 // all turn out to be worse.
                 if let Some(name) = flow.host.clone() {
-                    let health_order = self.healing.rank(&name, healing_now);
-                    flow.order_by_health(&health_order);
                     flow.order_by_verdicts(&name, &self.verdicts);
                     flow.skip_rejected(&name, &self.verdicts);
                 }
@@ -1944,10 +1812,33 @@ impl TcpRelay {
         // whether that address is reachable from here is a question about the
         // path, not about the rule set. Carrying it too is the honest reading of
         // "send the internet through this exit".
-        let proxy = self
-            .upstream_proxy
-            .as_ref()
-            .filter(|_| !planner.is_blocked_target(target.ip()));
+        let needs_exit = !planner.is_blocked_target(target.ip());
+        let exit = if needs_exit && !self.egress.is_empty() {
+            let excluded = self
+                .flows
+                .get(&handle)
+                .map(|flow| flow.failed_exits)
+                .unwrap_or(u32::MAX);
+            match self.egress.select(now, excluded) {
+                Some(index) => Some(index),
+                None => {
+                    let flow = self.flows.get_mut(&handle).expect("checked above");
+                    log::warn!(
+                        "watt: flow {} to {} cannot be carried: every configured upstream exit is unavailable or cooling down; refusing to fall back to a direct connection",
+                        flow.key.dst,
+                        target.ip()
+                    );
+                    flow.failed = true;
+                    let socket = self.sockets.get_mut::<tcp::Socket>(handle);
+                    socket.abort();
+                    stats.tcp_connect_failures += 1;
+                    return;
+                }
+            }
+        } else {
+            None
+        };
+        let proxy = exit.and_then(|index| self.egress.config(index));
         // The handshake names the destination; the socket goes to the proxy.
         // Built before the flow is borrowed so it owns everything it needs and
         // the flow map is free to be borrowed mutably a moment later.
@@ -1962,6 +1853,11 @@ impl TcpRelay {
         let mut socket = match UpstreamSocket::tcp(family, protector) {
             Ok(socket) => socket,
             Err(err) => {
+                if let Some(index) = exit {
+                    // Local descriptor exhaustion says nothing about the exit;
+                    // release a half-open probe slot without charging a failure.
+                    self.egress.release_trial(index);
+                }
                 let flow = self.flows.get_mut(&handle).expect("checked above");
                 log::warn!(
                     "watt: flow {} could not open an upstream socket: {err}",
@@ -1987,6 +1883,7 @@ impl TcpRelay {
                     started_at: now,
                     failed: false,
                     handshake,
+                    exit,
                 };
                 {
                     let flow = self.flows.get_mut(&handle).expect("checked above");
@@ -1999,35 +1896,42 @@ impl TcpRelay {
                 // The socket never made it into the window, so dropping it here
                 // closes its descriptor; there is nothing to unregister.
                 let flow = self.flows.get_mut(&handle).expect("checked above");
-                if handshake.is_some() {
+                let mut exit_opened = false;
+                if let Some(index) = exit {
                     log::warn!(
                         "watt: flow {} could not reach the upstream proxy at {}, rotating to the \
-                         next candidate",
+                         next eligible exit for the same destination",
                         flow.key.dst,
                         dial_target.ip()
                     );
+                    flow.failed_exits |= 1u32 << index;
+                    // Do not advance `next_candidate`: the destination has not
+                    // been judged, only this exit has.
+                    exit_opened = self
+                        .egress
+                        .record_failure(index, now, "the exit connection could not start");
                 } else {
                     log::warn!(
                         "watt: flow {} connect to {} failed, rotating to the next candidate",
                         flow.key.dst,
                         dial_target.ip()
                     );
+                    flow.next_candidate = candidate_index + 1;
                 }
-                flow.next_candidate = candidate_index + 1;
                 flow.last_launch = Some(now);
                 // A failure to reach the proxy says nothing about the address the
                 // proxy would have been asked for, so only a direct dial's failure
                 // is reported against it. See `retire_dials` for the full reason.
                 if handshake.is_none() {
                     planner.report_failure(target.ip(), now);
-                    if let Some(name) = flow.host.clone() {
-                        self.healing.record_outcome(
-                            &name,
-                            target,
-                            healing_now,
-                            AttemptResult::Failure(FailureKind::Other),
-                        );
-                    }
+                }
+                if exit_opened {
+                    let label = exit.and_then(|index| self.egress.label(index)).unwrap_or("proxy");
+                    log::warn!(
+                        "watt: upstream exit {label} at {} opened after repeated local connect failure; cooldown {}s",
+                        dial_target,
+                        EXIT_COOLDOWN.as_secs()
+                    );
                 }
                 drop(socket);
             }
@@ -2043,10 +1947,6 @@ impl TcpRelay {
         stats: &mut Stats,
     ) {
         let tuning = self.tuning;
-        let healing_now = now
-            .saturating_duration_since(self.epoch)
-            .as_millis()
-            .min(u64::MAX as u128) as u64;
         let Some(flow) = self.flows.get_mut(&handle) else {
             return;
         };
@@ -2182,30 +2082,6 @@ impl TcpRelay {
                         read,
                         socket.state()
                     );
-                    // Connectivity is counted only after the server really
-                    // answered, not merely after the TCP handshake. A proxied
-                    // dial or a candidate whose certificate is still unknown or
-                    // known to be wrong is not evidence that this address serves
-                    // this name. A disabled check means transport health is the
-                    // only claim being made.
-                    let direct = flow.upstreams[winner].handshake.is_none();
-                    if let (Some(name), true) = (flow.host.clone(), direct) {
-                        let target = flow.upstreams[winner].target;
-                        let verified = !self.certificate_check
-                            || self.verdicts.get_target(&name, target) == Some(true);
-                        if verified {
-                            let first_byte_ms = now
-                                .saturating_duration_since(flow.upstreams[winner].started_at)
-                                .as_millis()
-                                .min(u64::MAX as u128) as u64;
-                            self.healing.record_outcome(
-                                &name,
-                                target,
-                                healing_now,
-                                AttemptResult::Success { first_byte_ms },
-                            );
-                        }
-                    }
                 }
                 flow.to_client.extend(&chunk[..read]);
                 flow.last_activity = now;
@@ -2312,10 +2188,6 @@ impl TcpRelay {
         stats: &mut Stats,
     ) -> bool {
         let tuning = self.tuning;
-        let healing_now = now
-            .saturating_duration_since(self.epoch)
-            .as_millis()
-            .min(u64::MAX as u128) as u64;
         let mut removed: Vec<Upstream> = Vec::new();
         let adopted;
         // Carried out of the block so the counter below can tell a name the client
@@ -2340,16 +2212,6 @@ impl TcpRelay {
             // comparable across two names, and for a client that resolves
             // elsewhere this is the only place the name can come from.
             flow.host = Some(name.clone());
-            // This name came from the user's own handshake, so it qualifies for
-            // the same bounded encrypted discovery as a planner-observed name,
-            // even if the handshake arrived too late to re-plan this flow.
-            self.healing.admit(&name, AdmissionReason::UserVisited, healing_now);
-            request_discovery(
-                &mut self.healing,
-                &mut self.discovery,
-                &name,
-                healing_now,
-            );
 
             if flow.bytes_to_upstream > 0 {
                 // Too late to move it, and normal rather than exceptional: a
@@ -2424,22 +2286,6 @@ impl TcpRelay {
             let Some(flow) = self.flows.get_mut(&handle) else {
                 return false;
             };
-            // A name learned from the client's own handshake is user activity,
-            // just as much as a lookup the planner observed. Admit it to the
-            // same bounded pool and let measured health order this new race.
-            self.healing
-                .admit(&name, AdmissionReason::UserVisited, healing_now);
-            for target in &flow.candidates {
-                self.healing.observe(
-                    &name,
-                    *target,
-                    ROUTING_ORIGIN,
-                    ROUTING_ORIGIN_TTL,
-                    healing_now,
-                );
-            }
-            let health_order = self.healing.rank(&name, healing_now);
-            flow.order_by_health(&health_order);
             flow.order_by_verdicts(&name, &self.verdicts);
             flow.skip_rejected(&name, &self.verdicts);
             let targets: Vec<SocketAddr> = flow.candidates.clone();
@@ -2631,7 +2477,7 @@ mod tests {
     use crate::config::StackConfig;
     use crate::planner::Planner;
     use crate::upstream::NoProtector;
-    use crate::upstream_proxy::ProxyKind;
+    use crate::upstream_proxy::{ProxyConfig, ProxyKind};
     use std::io::{Read, Write};
     use std::net::TcpListener;
     use std::sync::{Arc, Mutex};
@@ -3868,6 +3714,7 @@ mod tests {
             started_at: Instant::now(),
             failed: false,
             handshake: None,
+            exit: None,
         });
     }
 
@@ -3943,6 +3790,7 @@ mod tests {
             started_at,
             failed: false,
             handshake: None,
+            exit: None,
         }
     }
 
@@ -4168,6 +4016,7 @@ mod tests {
             started_at: Instant::now(),
             failed: false,
             handshake: None,
+            exit: None,
         }
     }
 
@@ -4460,6 +4309,7 @@ mod tests {
                     started_at: now,
                     failed: false,
                     handshake: None,
+                    exit: None,
                 },                Upstream {
                     socket: done,
                     target,
@@ -4469,6 +4319,7 @@ mod tests {
                     started_at: now,
                     failed: false,
                     handshake: None,
+                    exit: None,
                 },
             ],
             vec![stuck_target, target],
@@ -5055,6 +4906,48 @@ mod tests {
             "a proxy's refusal was recorded as this host's measurement of the address"
         );
         proxy.finish();
+    }
+
+    #[test]
+    fn a_dead_primary_exit_fails_over_to_the_backup_without_skipping_the_destination() {
+        // A port that was just bound and released refuses connections promptly.
+        // The backup is a real SOCKS5 proxy on another loopback port.
+        let refused = TcpListener::bind("127.0.0.1:0").unwrap();
+        let primary_address = refused.local_addr().unwrap();
+        drop(refused);
+        let backup = Socks5Proxy::start(&SOCKS5_OK, b"backup", 0);
+        let destination = proxied_destination();
+        let mut harness = RaceHarness::new(
+            vec![destination],
+            StackConfig {
+                upstream_proxy: Some(ProxyConfig {
+                    kind: ProxyKind::Socks5,
+                    address: primary_address,
+                    username: None,
+                    password: None,
+                }),
+                upstream_backups: vec![backup.config()],
+                ..StackConfig::default()
+            },
+            NoProtector,
+        );
+
+        let delivered = tick_until(&mut harness, |harness| {
+            begins_with(&harness.flow().to_client, b"backup")
+        });
+        assert!(delivered, "the backup exit must carry the same destination");
+        assert_eq!(harness.winner(), Some(destination));
+        assert_eq!(harness.flow().upstreams[0].exit, Some(1));
+        assert_eq!(harness.stats.proxy_handshakes, 1);
+        let exits = harness.relay.egress.snapshots(harness.now);
+        assert_eq!(exits[0].state, crate::egress::ExitState::Closed);
+        assert_eq!(exits[0].consecutive_failures, 1);
+        assert_eq!(exits[1].state, crate::egress::ExitState::Closed);
+
+        let seen = backup.finish();
+        let mut expected = Vec::from(SOCKS5_GREETING);
+        expected.extend_from_slice(&SOCKS5_REQUEST);
+        assert_eq!(seen, expected, "the backup must be asked for the original destination");
     }
 
     #[test]
