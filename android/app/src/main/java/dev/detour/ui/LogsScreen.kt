@@ -57,6 +57,8 @@ import androidx.core.content.FileProvider
 import dev.detour.R
 import dev.detour.core.KernelState
 import dev.detour.core.LogArchive
+import dev.detour.core.SensitiveClipboard
+import dev.detour.core.SensitiveDataRedactor
 import dev.detour.ui.components.DetourAlertDialog
 import dev.detour.ui.components.DetourButton
 import dev.detour.ui.components.DetourButtonVariant
@@ -159,10 +161,12 @@ fun LogsScreen() {
     // from today, for the same reason the row does — a pasted `23:58` from
     // yesterday is unreadable next to today's `09:00`.
     val copyEntry: (KernelState.LogEntry) -> Unit = { entry ->
-        val text = "${stamp(entry, entry.atMillis >= todayStart)}  " +
-            "${entry.level.name}  ${entry.tag}  ${entry.message}"
+        val text = SensitiveDataRedactor.redact(
+            "${stamp(entry, entry.atMillis >= todayStart)}  " +
+                "${entry.level.name}  ${entry.tag}  ${entry.message}",
+        )
         context.getSystemService(ClipboardManager::class.java)
-            ?.setPrimaryClip(ClipData.newPlainText("log", text))
+            ?.setPrimaryClip(SensitiveClipboard.newSensitivePlainText("log", text))
         // A Toast rather than a "已复制" label swapped onto the row: the list
         // scrolls under the finger, so a per-row label would be unreadable or
         // attached to the wrong line by the time it was read.
@@ -195,12 +199,14 @@ fun LogsScreen() {
     // single-line copy above, so copying one line and copying all of them
     // produce the same line for the same entry.
     val copyAll: () -> Unit = {
-        val text = visible.joinToString("\n") { entry ->
-            "${stamp(entry, entry.atMillis >= todayStart)}  " +
-                "${entry.level.name}  ${entry.tag}  ${entry.message}"
-        }
+        val text = SensitiveDataRedactor.redact(
+            visible.joinToString("\n") { entry ->
+                "${stamp(entry, entry.atMillis >= todayStart)}  " +
+                    "${entry.level.name}  ${entry.tag}  ${entry.message}"
+            },
+        )
         context.getSystemService(ClipboardManager::class.java)
-            ?.setPrimaryClip(ClipData.newPlainText("logs", text))
+            ?.setPrimaryClip(SensitiveClipboard.newSensitivePlainText("logs", text))
         // A Toast, the same feedback the single-line copy already uses. A
         // `Snackbar` is the other candidate and it is the wrong one here: it
         // needs a `SnackbarHost`, this screen is drawn without a `Scaffold` of
@@ -230,17 +236,20 @@ fun LogsScreen() {
         }
         runCatching {
             if (fromArchive) {
-                archive.copyTo(out, overwrite = true)
+                // Archives written before redaction existed are cleaned here too.
+                out.writeText(SensitiveDataRedactor.redact(archive.readText()), Charsets.UTF_8)
             } else {
                 // Same `atMillis<TAB>level<TAB>tag<TAB>message` shape as the archive
                 // writes, so the two sources produce interchangeable files.
                 out.writeText(
-                    KernelState.logs.value.joinToString(
-                        separator = "\n",
-                        postfix = "\n",
-                    ) {
-                        "${it.atMillis}\t${it.level.name}\t${it.tag}\t${it.message}"
-                    },
+                    SensitiveDataRedactor.redact(
+                        KernelState.logs.value.joinToString(
+                            separator = "\n",
+                            postfix = "\n",
+                        ) {
+                            "${it.atMillis}\t${it.level.name}\t${it.tag}\t${it.message}"
+                        },
+                    ),
                 )
             }
             // A FileProvider rather than `EXTRA_TEXT`: the archive can reach 2 MB

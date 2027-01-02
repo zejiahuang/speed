@@ -75,7 +75,8 @@ object LogArchive {
                 target.writeText(kept.joinToString(separator = "\n", postfix = "\n"))
             }
             target.appendText(
-                "${entry.atMillis}\t${entry.level.name}\t${entry.tag}\t${entry.message}\n",
+                "${entry.atMillis}\t${entry.level.name}\t${entry.tag}\t" +
+                    "${SensitiveDataRedactor.redact(entry.message)}\n",
             )
         }
     }
