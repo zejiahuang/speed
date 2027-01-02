@@ -292,7 +292,7 @@ pub fn ttl_duration(ttl_secs: u32) -> Duration {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::dns::{Question, Record, RecordData, FLAG_QR, FLAG_RA};
+    use crate::dns::{Question, Record, RecordData, FLAG_QR, FLAG_RA, FLAG_RD};
     use std::net::{Ipv4Addr, Ipv6Addr};
 
     fn response(id: u16, qtype: u16, answers: Vec<Record>) -> Vec<u8> {
