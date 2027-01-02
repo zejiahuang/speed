@@ -216,6 +216,21 @@ impl<D: PacketDevice> Engine<D> {
         self.tcp.healing_now_ms(Instant::now())
     }
 
+    /// Bounded, credential-free snapshot of measured health for the next run.
+    pub fn export_healing_state(&self) -> String {
+        self.tcp.export_healing_state(Instant::now())
+    }
+
+    /// Restore an untrusted snapshot. Call only on a fresh engine; elapsed wall
+    /// time advances TTLs and cooldown deadlines and all in-flight leases clear.
+    pub fn restore_healing_state(
+        &mut self,
+        json: &str,
+        elapsed_since_save_ms: u64,
+    ) -> Result<usize, &'static str> {
+        self.tcp.restore_healing_state(json, Instant::now(), elapsed_since_save_ms)
+    }
+
     /// Swap in a freshly downloaded rule set.
     ///
     /// Open flows are untouched: they already hold the addresses they were

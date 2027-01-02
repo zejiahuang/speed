@@ -815,6 +815,8 @@ dependencies = [
  "libc",
  "log",
  "rustls",
+ "serde",
+ "serde_json",
  "smoltcp",
  "watt-net",
  "watt-rules",

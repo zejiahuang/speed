@@ -605,6 +605,8 @@ object Kernel {
     private external fun nativeReplaceRules(handle: Long, rules: ByteArray): Int
     private external fun nativeStats(handle: Long, out: LongArray): Int
     private external fun nativeIpStats(handle: Long): String?
+    private external fun nativeExportHealing(handle: Long): String?
+    private external fun nativeRestoreHealing(handle: Long, state: String, elapsedMs: Long): Int
     private external fun nativeUptime(handle: Long): Double
     private external fun nativeFree(handle: Long)
     private external fun nativeLastError(): String?
@@ -721,6 +723,24 @@ object Kernel {
             if (h == 0L) return null
             val json = runCatching { nativeIpStats(h) }.getOrNull() ?: return null
             return runCatching { IpStats.parse(json) }.getOrNull()
+        }
+
+        /** Bounded, credential-free address health for the next engine instance. */
+        fun exportHealingState(): String? {
+            val h = handle.get()
+            if (h == 0L) return null
+            return runCatching { nativeExportHealing(h) }.getOrNull()
+        }
+
+        /**
+         * Restore measured health into this fresh engine. Returns the number of
+         * domains accepted, or a negative value when the snapshot was rejected.
+         */
+        fun restoreHealingState(state: String, elapsedMs: Long): Int {
+            val h = handle.get()
+            if (h == 0L) return -1
+            return runCatching { nativeRestoreHealing(h, state, elapsedMs.coerceAtLeast(0)) }
+                .getOrDefault(-1)
         }
 
         override fun close() {

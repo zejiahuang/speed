@@ -19,6 +19,7 @@ use std::cmp::Ordering;
 use std::collections::HashMap;
 use std::net::SocketAddr;
 use std::time::Duration;
+use serde::{Deserialize, Serialize};
 
 /// Defaults chosen for a phone: bounded memory and background work, but enough
 /// attempts to distinguish a dead address from one lost packet.
@@ -75,7 +76,7 @@ impl HealingConfig {
 
 /// Why a name is allowed into the pool at all. Only these two sources may
 /// create an entry; resolver answers can never admit a name by themselves.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum AdmissionReason {
     RuleOwned,
     UserVisited,
@@ -83,7 +84,7 @@ pub enum AdmissionReason {
 
 /// A resolver that supplied an address. The label is an opaque, non-secret
 /// identifier such as `cloudflare` or `google`; credentials never belong here.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Origin {
     pub source: String,
     pub ttl_ms: u64,
@@ -93,7 +94,7 @@ pub struct Origin {
 
 /// The categories are intentionally about the dial path, not errno values, so
 /// the same health record can be shown on every platform.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum FailureKind {
     Timeout,
     Certificate,
@@ -225,7 +226,7 @@ pub struct DomainSnapshot {
     pub candidates: Vec<CandidateSnapshot>,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 struct Candidate {
     origins: Vec<Origin>,
     successes: u64,
@@ -276,7 +277,7 @@ impl Candidate {
     }
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 struct DomainEntry {
     admission: AdmissionReason,
     admitted_at_ms: u64,
@@ -328,6 +329,19 @@ pub struct CandidatePool {
     domains: HashMap<String, DomainEntry>,
 }
 
+/// A persisted pool is an optimisation, never a reason to exceed a memory
+/// budget or to trust a file that was edited on disk. Keep it deliberately
+/// small; the least recently used names are dropped first when it is full.
+const PERSIST_VERSION: u32 = 1;
+const MAX_PERSISTED_BYTES: usize = 2 * 1024 * 1024;
+
+#[derive(Serialize, Deserialize)]
+struct StoredPool {
+    version: u32,
+    saved_at_ms: u64,
+    domains: Vec<(String, DomainEntry)>,
+}
+
 impl CandidatePool {
     pub fn new(config: HealingConfig) -> Self {
         Self { config: config.bounded(), domains: HashMap::new() }
@@ -343,6 +357,114 @@ impl CandidatePool {
 
     pub fn is_empty(&self) -> bool {
         self.domains.is_empty()
+    }
+
+    /// Serialise measured health and resolver provenance for the next tunnel.
+    /// All clocks here are monotonic; `saved_at_ms` lets the importer translate
+    /// them after accounting for wall-clock downtime. Only public routing and
+    /// health facts are stored: there are no URLs, credentials or packet data.
+    pub fn export_state(&self, saved_at_ms: u64) -> String {
+        let mut domains: Vec<(String, DomainEntry)> =
+            self.domains.iter().map(|(name, entry)| (name.clone(), entry.clone())).collect();
+        domains.sort_by(|(name_a, a), (name_b, b)| {
+            b.last_access_ms.cmp(&a.last_access_ms).then_with(|| name_a.cmp(name_b))
+        });
+        loop {
+            let stored = StoredPool {
+                version: PERSIST_VERSION,
+                saved_at_ms,
+                domains: domains.clone(),
+            };
+            let json = serde_json::to_string(&stored).unwrap_or_else(|_| String::new());
+            if json.len() <= MAX_PERSISTED_BYTES || domains.is_empty() {
+                return json;
+            }
+            domains.pop();
+        }
+    }
+
+    /// Replace the pool from an untrusted snapshot. `elapsed_since_save_ms` is
+    /// the wall-clock time the app was down. It advances TTLs and quarantine
+    /// deadlines as well as ages. In-flight lookups and probes belong to dead
+    /// tasks in the old process and are always cleared; a cooling-down address
+    /// whose deadline passed during downtime is immediately due for low-priority
+    /// recovery, never permanently excluded.
+    pub fn restore_state(
+        &mut self,
+        json: &str,
+        now_ms: u64,
+        elapsed_since_save_ms: u64,
+    ) -> Result<usize, &'static str> {
+        if json.len() > MAX_PERSISTED_BYTES {
+            return Err("healing snapshot exceeds size budget");
+        }
+        let stored: StoredPool =
+            serde_json::from_str(json).map_err(|_| "healing snapshot is not valid JSON")?;
+        if stored.version != PERSIST_VERSION {
+            return Err("unsupported healing snapshot version");
+        }
+        // A clock moved backwards or a corrupt timestamp must not make records
+        // younger. More than a year of claimed downtime earns no extra trust.
+        let elapsed = elapsed_since_save_ms.min(365 * 24 * 60 * 60 * 1_000);
+        let delta = now_ms as i128 - stored.saved_at_ms as i128 - elapsed as i128;
+        let past = |stamp: u64| -> u64 {
+            let shifted = (stamp as i128 + delta).clamp(0, now_ms as i128);
+            shifted as u64
+        };
+        let mut loaded = Vec::new();
+        for (raw_name, mut entry) in stored.domains {
+            let Some(name) = normalize_domain(&raw_name) else { continue };
+            if name != raw_name || loaded.len() >= self.config.max_domains {
+                continue;
+            }
+            entry.admitted_at_ms = past(entry.admitted_at_ms);
+            entry.last_access_ms = past(entry.last_access_ms);
+            entry.lookup_started_at_ms = None;
+            entry.next_lookup_at_ms = None;
+            let mut candidates = HashMap::new();
+            for (addr, mut candidate) in std::mem::take(&mut entry.candidates) {
+                if candidates.len() >= self.config.max_candidates_per_domain {
+                    break;
+                }
+                candidate.origins.truncate(self.config.max_origins_per_candidate);
+                candidate.origins.retain_mut(|origin| {
+                    let source = origin.source.trim();
+                    if source.is_empty()
+                        || source.len() > 64
+                        || source.chars().any(char::is_control)
+                    {
+                        return false;
+                    }
+                    origin.source = source.to_owned();
+                    origin.ttl_ms = origin.ttl_ms.min(self.config.max_ttl_ms);
+                    origin.observed_at_ms = past(origin.observed_at_ms);
+                    origin.expires_at_ms = origin.observed_at_ms.saturating_add(origin.ttl_ms);
+                    true
+                });
+                if candidate.origins.is_empty() {
+                    continue;
+                }
+                candidate.last_verified_at_ms = candidate.last_verified_at_ms.map(past);
+                candidate.last_failure_at_ms = candidate.last_failure_at_ms.map(past);
+                candidate.last_probe_claimed_at_ms = candidate.last_probe_claimed_at_ms.map(past);
+                candidate.in_flight_since_ms = None;
+                candidate.quarantined_until_ms = candidate.quarantined_until_ms.map(|until| {
+                    let shifted = (until as i128 + delta).clamp(0, u64::MAX as i128) as u64;
+                    shifted.min(now_ms.saturating_add(self.config.max_quarantine_ms))
+                });
+                candidates.insert(addr, candidate);
+            }
+            entry.candidates = candidates;
+            loaded.push((name, entry));
+        }
+        loaded.sort_by(|(name_a, a), (name_b, b)| {
+            b.last_access_ms.cmp(&a.last_access_ms).then_with(|| name_a.cmp(name_b))
+        });
+        loaded.truncate(self.config.max_domains);
+        self.domains.clear();
+        let count = loaded.len();
+        self.domains.extend(loaded);
+        Ok(count)
     }
 
     /// Admit a rule-owned or user-visited name. Re-admitting refreshes LRU
@@ -1172,5 +1294,107 @@ mod tests {
         assert_eq!(observe(&mut pool, "cdn.example", 1, "cloudflare", 60_000, NOW + 3), ObserveOutcome::Refreshed);
         assert_eq!(pool.snapshot("cdn.example", NOW + 3).unwrap().candidates.len(), 2);
         assert_eq!(observe(&mut pool, "unknown.example", 1, "cloudflare", 60_000, NOW), ObserveOutcome::NotAdmitted);
+    }
+
+    #[test]
+    fn persisted_health_keeps_ttl_and_advances_cooldown_across_process_downtime() {
+        let mut pool = CandidatePool::new(HealingConfig::default());
+        pool.admit("cdn.example", AdmissionReason::RuleOwned, NOW);
+        assert_eq!(observe(&mut pool, "cdn.example", 1, "cloudflare", 600_000, NOW), ObserveOutcome::Added);
+        assert_eq!(observe(&mut pool, "cdn.example", 1, "google", 600_000, NOW + 10), ObserveOutcome::Refreshed);
+        assert!(pool.record_outcome("cdn.example", address(1), NOW + 20, AttemptResult::Success { first_byte_ms: 80 }));
+        for offset in 0..3 {
+            assert!(pool.record_outcome("cdn.example", address(1), NOW + 30 + offset, AttemptResult::Failure(FailureKind::Timeout)));
+        }
+        let saved = pool.export_state(NOW + 100);
+        let before = pool.snapshot("cdn.example", NOW + 100).unwrap();
+        assert_eq!(before.candidates[0].successes, 1);
+        assert_eq!(before.candidates[0].failures, 3);
+        assert_eq!(before.candidates[0].timeouts, 3);
+        assert!(matches!(before.candidates[0].state, CandidateState::Quarantined { .. }));
+
+        let new_now = 9_000_000;
+        let mut restored = CandidatePool::new(HealingConfig::default());
+        assert_eq!(restored.restore_state(&saved, new_now, 5_000), Ok(1));
+        let after = restored.snapshot("cdn.example", new_now).unwrap();
+        let health = candidate(&after, 1);
+        assert_eq!(health.successes, 1);
+        assert_eq!(health.failures, 3);
+        assert_eq!(health.timeouts, 3);
+        assert_eq!(health.ewma_first_byte_ms, Some(80));
+        assert_eq!(health.last_verified_at_ms, Some(new_now - 5_080));
+        assert_eq!(health.last_failure_at_ms, Some(new_now - 5_070));
+        assert_eq!(health.origins.len(), 2);
+        assert_eq!(health.origins[0].expires_at_ms, new_now + 594_990);
+        assert!(restored.claim_probes(new_now, 1).is_empty(), "still cooling down");
+
+        // The cooldown ends during an outage while the resolver TTL is still valid.
+        let mut later = CandidatePool::new(HealingConfig::default());
+        assert_eq!(later.restore_state(&saved, new_now, 120_000), Ok(1));
+        assert_eq!(later.claim_probes(new_now, 1).len(), 1, "cooldown is due for a low-priority probe");
+
+        // A longer outage also expires the DNS provenance: no probe without a fresh answer.
+        let mut expired = CandidatePool::new(HealingConfig::default());
+        assert_eq!(expired.restore_state(&saved, new_now, 700_000), Ok(1));
+        let stale = expired.snapshot("cdn.example", new_now).unwrap();
+        assert_eq!(stale.candidates[0].state, CandidateState::Stale);
+        assert!(expired.claim_probes(new_now, 1).is_empty());
+    }
+
+    #[test]
+    fn corrupt_oversized_or_unknown_snapshots_never_replace_live_state() {
+        let mut pool = CandidatePool::new(HealingConfig::default());
+        pool.admit("live.example", AdmissionReason::UserVisited, NOW);
+        for (input, expected) in [
+            ("{", "healing snapshot is not valid JSON"),
+            ("{\"version\":99,\"saved_at_ms\":0,\"domains\":[]}", "unsupported healing snapshot version"),
+        ] {
+            assert_eq!(pool.restore_state(input, NOW, 0), Err(expected));
+            assert!(pool.snapshot("live.example", NOW).is_some());
+        }
+        let oversized = " ".repeat(MAX_PERSISTED_BYTES + 1);
+        assert_eq!(pool.restore_state(&oversized, NOW, 0), Err("healing snapshot exceeds size budget"));
+        assert!(pool.snapshot("live.example", NOW).is_some());
+    }
+
+    #[test]
+    fn imported_snapshots_enforce_pool_budgets_and_drop_invalid_provenance() {
+        let mut source = CandidatePool::new(HealingConfig::default());
+        source.admit("old.example", AdmissionReason::UserVisited, NOW);
+        source.admit("cdn.example", AdmissionReason::RuleOwned, NOW + 10);
+        observe(&mut source, "old.example", 1, "cloudflare", 60_000, NOW);
+        observe(&mut source, "cdn.example", 2, "cloudflare", 60_000, NOW + 10);
+        let mut json: serde_json::Value = serde_json::from_str(&source.export_state(NOW + 20)).unwrap();
+        for pair in json["domains"].as_array_mut().unwrap() {
+            if pair[0].as_str() == Some("cdn.example") {
+                // Forged future timestamps must not become live leases or keep
+                // an address quarantined indefinitely.
+                let entry = pair[1].as_object_mut().unwrap();
+                entry.insert("lookup_started_at_ms".into(), serde_json::json!(u64::MAX));
+                let candidates = entry["candidates"].as_object_mut().unwrap();
+                let candidate = candidates.values_mut().next().unwrap().as_object_mut().unwrap();
+                candidate.insert("last_verified_at_ms".into(), serde_json::json!(u64::MAX));
+                candidate.insert("in_flight_since_ms".into(), serde_json::json!(u64::MAX));
+                candidate.insert("quarantined_until_ms".into(), serde_json::json!(u64::MAX));
+            }
+        }
+        let forged = serde_json::to_string(&json).unwrap();
+        let mut clamped = CandidatePool::new(HealingConfig::default());
+        assert_eq!(clamped.restore_state(&forged, NOW + 20, 0), Ok(2));
+        let healed = clamped.snapshot("cdn.example", NOW + 20).unwrap();
+        let cap = HealingConfig::default().max_quarantine_ms;
+        assert_eq!(healed.candidates[0].last_verified_at_ms, Some(NOW + 20));
+        assert_eq!(healed.candidates[0].state, CandidateState::Quarantined { until_ms: NOW + 20 + cap });
+        assert_eq!(clamped.begin_lookup("cdn.example", NOW + 21), LookupGrant::Granted, "old lookup lease was cleared");
+
+        let valid = source.export_state(NOW + 20);
+        let mut bounded = CandidatePool::new(HealingConfig { max_domains: 1, ..HealingConfig::default() });
+        assert_eq!(bounded.restore_state(&valid, NOW + 20, 0), Ok(1));
+        let only = bounded.snapshots(NOW + 20);
+        assert_eq!(only[0].domain, "cdn.example", "most recently accessed name survives the budget");
+
+        let mut tiny = CandidatePool::new(HealingConfig { max_candidates_per_domain: 0, ..HealingConfig::default() });
+        assert_eq!(tiny.restore_state(&valid, NOW + 20, 0), Ok(1));
+        assert_eq!(tiny.snapshot("cdn.example", NOW + 20).unwrap().candidates.len(), 1, "config is bounded to at least one");
     }
 }

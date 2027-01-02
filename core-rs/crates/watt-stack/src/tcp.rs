@@ -943,6 +943,19 @@ impl TcpRelay {
         self.monotonic_ms(now)
     }
 
+    pub(crate) fn export_healing_state(&self, now: Instant) -> String {
+        self.healing.export_state(self.monotonic_ms(now))
+    }
+
+    pub(crate) fn restore_healing_state(
+        &mut self,
+        json: &str,
+        now: Instant,
+        elapsed_since_save_ms: u64,
+    ) -> Result<usize, &'static str> {
+        self.healing.restore_state(json, self.monotonic_ms(now), elapsed_since_save_ms)
+    }
+
     /// Number of relayed connections currently open.
     pub fn active_flows(&self) -> usize {
         self.flows.len()

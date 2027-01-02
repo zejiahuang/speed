@@ -14,6 +14,7 @@ import android.net.VpnService
 import android.os.Build
 import android.os.ParcelFileDescriptor
 import android.os.SystemClock
+import android.util.Log
 import androidx.core.app.NotificationCompat
 import dev.detour.MainActivity
 import dev.detour.R
@@ -422,6 +423,14 @@ class DetourVpnService : VpnService() {
         // engine is using this", and a create that threw must not be able to
         // claim otherwise.
         prefs.recordAppliedKernelSettings(settings)
+        // Measured address health is an ordering hint, never a routing policy:
+        // restoring it cannot admit a new domain or override a rule. The Rust
+        // pool validates the file, advances TTLs/cooldowns by the wall-clock
+        // downtime and clears leases that belonged to the previous process.
+        HealingStore.load(filesDir)?.let { saved ->
+            val restored = engine?.restoreHealingState(saved.state, saved.elapsedMs) ?: -1
+            if (restored < 0) Log.w(TAG, "Persisted address-health snapshot was rejected; learning afresh")
+        }
 
         // The read-only snapshot the rules screen asks for. Registered here,
         // after the engine exists, and cleared in `teardown`/`fail` — the
@@ -1004,6 +1013,18 @@ class DetourVpnService : VpnService() {
         }
     }
 
+    /**
+     * Capture the running kernel's measured health before its handle is freed.
+     * Only VPN mode has such an engine; proxy/root paths return without a file.
+     * Failure to persist is diagnostic noise, never a reason to keep a tunnel
+     * alive or to turn a clean disconnect into an error screen.
+     */
+    private fun persistHealing() {
+        val running = engine ?: return
+        val state = running.exportHealingState() ?: return
+        if (!HealingStore.save(filesDir, state)) Log.w(TAG, "Address health will not carry over to the next start")
+    }
+
     @Synchronized
     private fun teardown() {
         // `runBlocking` because the callers are the STOP intent, `onRevoke`, and
@@ -1020,6 +1041,7 @@ class DetourVpnService : VpnService() {
         val wasRunning = loop != null || engine != null || proxy != null ||
             mitm != null || rootSession != null || tunnel != null
         runBlocking { stopLoop() }
+        persistHealing()
         engine?.close()
         engine = null
         // Cleared with the engine, so the hook's presence means "there is an
@@ -1111,6 +1133,7 @@ class DetourVpnService : VpnService() {
         // has to be safe, and the Rust-side claim is what makes it so.
         loop?.cancel()
         loop = null
+        persistHealing()
         engine?.close()
         engine = null
         KernelState.ipStats = null

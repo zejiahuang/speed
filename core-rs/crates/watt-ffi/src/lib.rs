@@ -1418,6 +1418,53 @@ pub unsafe extern "C" fn watt_engine_ip_stats(engine: *mut WattEngine) -> *mut c
     pointer
 }
 
+/// Export bounded, credential-free address-health state for the next engine.
+/// The returned buffer is owned by the caller and released with
+/// [`watt_free_buffer`] and the byte length of the string plus its NUL.
+///
+/// # Safety
+/// `engine` must be a live pointer returned by [`watt_engine_new`].
+#[no_mangle]
+pub unsafe extern "C" fn watt_engine_export_healing(engine: *mut WattEngine) -> *mut c_char {
+    if engine.is_null() {
+        return ptr::null_mut();
+    }
+    let mut bytes = (&*engine).engine.export_healing_state().into_bytes();
+    bytes.push(0);
+    let mut boxed = bytes.into_boxed_slice();
+    let pointer = boxed.as_mut_ptr() as *mut c_char;
+    std::mem::forget(boxed);
+    pointer
+}
+
+/// Restore a snapshot into a fresh engine. `elapsed_ms` is the wall-clock time
+/// since the snapshot was saved. Returns the number of domains restored, or a
+/// negative value for null/invalid input. On error live state is untouched.
+///
+/// # Safety
+/// `engine` must be a live engine pointer and `state` a readable NUL-terminated
+/// string for the duration of this call.
+#[no_mangle]
+pub unsafe extern "C" fn watt_engine_restore_healing(
+    engine: *mut WattEngine,
+    state: *const c_char,
+    elapsed_ms: u64,
+) -> i32 {
+    if engine.is_null() || state.is_null() {
+        return -1;
+    }
+    let Ok(json) = std::ffi::CStr::from_ptr(state).to_str() else {
+        return -1;
+    };
+    match (&mut *engine).engine.restore_healing_state(json, elapsed_ms) {
+        Ok(count) => i32::try_from(count).unwrap_or(i32::MAX),
+        Err(reason) => {
+            log::warn!("healing snapshot rejected: {reason}");
+            -2
+        }
+    }
+}
+
 /// Release an engine. Passing NULL is a no-op.
 ///
 /// # Safety
