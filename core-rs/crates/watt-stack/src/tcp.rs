@@ -2721,7 +2721,7 @@ pub fn from_smoltcp_addr(addr: IpAddress) -> IpAddr {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::net::{Ipv4Addr, Ipv6Addr};
+    use std::net::Ipv4Addr;
     use crate::config::StackConfig;
     use crate::planner::Planner;
     use crate::upstream::NoProtector;
@@ -5175,6 +5175,9 @@ mod tests {
                     password: None,
                 }),
                 upstream_backups: vec![backup.config()],
+                // Keep the harness' short virtual-clock budget focused on the
+                // handover itself; production staggers new dials by 250 ms.
+                race_launch_interval: Duration::from_millis(1),
                 ..StackConfig::default()
             },
             NoProtector,

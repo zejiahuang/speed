@@ -247,6 +247,11 @@
     <string name="settings_upstream_proxy_password">密码</string>
     <string name="settings_upstream_proxy_enable">启用上游出口</string>
     <string name="settings_upstream_proxy_enable_hint">只对公网 TCP 生效；UDP、局域网和本机地址仍然直连</string>
+    <string name="settings_upstream_backup_title">备用出口（按顺序尝试）</string>
+    <string name="settings_upstream_backup_hint">主出口连续失败或冷却时自动切换；全部出口不可用时阻断公网 TCP，不会回退直连</string>
+    <string name="settings_upstream_backup_add">添加备用出口</string>
+    <string name="settings_upstream_backup_remove">删除此备用出口</string>
+    <string name="settings_upstream_backup_number">备用出口 %1$d</string>
     <!-- The upstream resolver: who answers names the rule set does not own. A
          selection, not a switch — the transport (DoH) is an implementation
          detail, and the thing being chosen is the resolver. -->

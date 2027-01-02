@@ -669,6 +669,17 @@ class Prefs internal constructor(private val store: SharedPreferences) {
         private set
 
     /**
+     * Ordered backup exits for the primary above. They are used only while the
+     * primary is enabled and configured, and never change the direct/LAN rules.
+     * A malformed persisted document falls back to no backups rather than
+     * preventing the settings screen or tunnel from starting.
+     */
+    var upstreamBackups by mutableStateOf(
+        BackupExitCodec.decode(store.getString(KEY_UPSTREAM_BACKUPS, null)),
+    )
+        private set
+
+    /**
      * Whether the endpoint as typed is one the kernel can dial.
      *
      * The gate for the enable switch, and the reason the switch can be trusted:
@@ -903,6 +914,23 @@ class Prefs internal constructor(private val store: SharedPreferences) {
             }
             if (upstreamProxyPassword.isNotEmpty()) {
                 append(",\"upstream_proxy_password\":").append(JSONObject.quote(upstreamProxyPassword))
+            }
+            val usableBackups = upstreamBackups.filter { it.configured }
+            if (usableBackups.isNotEmpty()) {
+                append(",\"upstream_backups\":[")
+                usableBackups.forEachIndexed { index, backup ->
+                    if (index > 0) append(',')
+                    append("{\"kind\":").append(JSONObject.quote(backup.kind))
+                    append(",\"address\":").append(JSONObject.quote(backup.address.trim()))
+                    if (backup.username.isNotEmpty()) {
+                        append(",\"username\":").append(JSONObject.quote(backup.username))
+                    }
+                    if (backup.password.isNotEmpty()) {
+                        append(",\"password\":").append(JSONObject.quote(backup.password))
+                    }
+                    append('}')
+                }
+                append(']')
             }
         }
         // The upstream resolver, and **only while one is in use** — the same rule
@@ -1398,6 +1426,31 @@ class Prefs internal constructor(private val store: SharedPreferences) {
         edit { putBoolean(KEY_UPSTREAM_PROXY_ENABLED, value) }
     }
 
+    fun addUpstreamBackup() {
+        if (upstreamBackups.size >= MAX_BACKUP_EXITS) return
+        upstreamBackups = upstreamBackups + BackupExit()
+        persistUpstreamBackups()
+    }
+
+    /** Replace one row atomically and persist the ordered list in a single edit. */
+    fun updateUpstreamBackup(index: Int, update: (BackupExit) -> BackupExit) {
+        if (index !in upstreamBackups.indices) return
+        val next = upstreamBackups.toMutableList()
+        next[index] = update(next[index])
+        upstreamBackups = next
+        persistUpstreamBackups()
+    }
+
+    fun removeUpstreamBackup(index: Int) {
+        if (index !in upstreamBackups.indices) return
+        upstreamBackups = upstreamBackups.filterIndexed { at, _ -> at != index }
+        persistUpstreamBackups()
+    }
+
+    private fun persistUpstreamBackups() {
+        edit { putString(KEY_UPSTREAM_BACKUPS, BackupExitCodec.encode(upstreamBackups)) }
+    }
+
     /**
      * Set the upstream resolver. Both halves, trimmed, in one write.
      *
@@ -1647,6 +1700,7 @@ class Prefs internal constructor(private val store: SharedPreferences) {
         private const val KEY_UPSTREAM_PROXY_USERNAME = "upstream_proxy_username"
         private const val KEY_UPSTREAM_PROXY_PASSWORD = "upstream_proxy_password"
         private const val KEY_UPSTREAM_PROXY_ENABLED = "upstream_proxy_enabled"
+        private const val KEY_UPSTREAM_BACKUPS = "upstream_backups"
 
         // The upstream resolver. Two keys and no switch: choosing a resolver is
         // turning it on, which is the whole difference from the exit above.

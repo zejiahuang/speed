@@ -247,6 +247,11 @@
     <string name="settings_upstream_proxy_password">Password</string>
     <string name="settings_upstream_proxy_enable">Enable upstream egress</string>
     <string name="settings_upstream_proxy_enable_hint">Public TCP only; UDP, LAN and loopback addresses still connect directly</string>
+    <string name="settings_upstream_backup_title">Backup exits (tried in order)</string>
+    <string name="settings_upstream_backup_hint">Fail over after repeated primary failures or during cooldown. If every exit is unavailable, public TCP is blocked instead of falling back to direct</string>
+    <string name="settings_upstream_backup_add">Add backup exit</string>
+    <string name="settings_upstream_backup_remove">Remove this backup exit</string>
+    <string name="settings_upstream_backup_number">Backup exit %1$d</string>
     <!-- The upstream resolver: who answers names the rule set does not own. A
          selection, not a switch — the transport (DoH) is an implementation
          detail, and the thing being chosen is the resolver. -->
