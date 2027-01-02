@@ -89,6 +89,7 @@ pub mod dns;
 pub mod doh;
 pub mod engine;
 pub mod flow;
+pub mod healing;
 pub mod packet;
 pub mod planner;
 pub mod poller;
@@ -103,6 +104,11 @@ pub use config::{DestinationOverride, StackConfig, Stats};
 pub use doh::{DohCounters, DohEndpoint, DohResolver};
 pub use engine::{open_tun_unprotected, Engine, FlowSnapshot};
 pub use flow::{FlowKey, ObservationCache};
+pub use healing::{
+    AdmissionReason, AttemptResult, CandidatePool, CandidateSnapshot, CandidateState,
+    DomainSnapshot, FailureCount, FailureKind, HealingConfig, LookupGrant, ObserveOutcome,
+    Origin, ProbeClaim, SelectionReason,
+};
 pub use planner::{Decision, Planner};
 pub use poller::{PollEvent, Poller};
 pub use sni::Sni;
