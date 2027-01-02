@@ -1058,6 +1058,10 @@
     <string name="strict_counters">Blocked public TCP %1$d times and UDP (including QUIC and public DNS) %2$d times</string>
     <string name="strict_allowances">Direct connections are allowed to the LAN, local addresses, explicit local rewrites, and local DNS answers within the rules. Public UDP/QUIC and public DNS have no upstream transport and are blocked.</string>
     <string name="strict_boundary">Covers only the period while this app\'s VPN is running. To block connections when the VPN is not established, the app is stopped, or the device restarts, enable Always-on VPN and \"Block connections without VPN\" in system settings. Proxy and Root modes are not protected by this switch.</string>
+    <string name="strict_system_vpn_not_always_on">System protection is not enabled: if Detour is stopped, the device restarts, or the VPN has not started yet, this app cannot keep blocking traffic.</string>
+    <string name="strict_system_vpn_no_lockdown">Always-on VPN is set, but \"Block connections without VPN\" is off; traffic may briefly pass while Android reconnects or the VPN fails to start.</string>
+    <string name="strict_system_vpn_locked_down">Android is set to always-on VPN with \"Block connections without VPN\". Keep these system settings enabled together with strict mode.</string>
+    <string name="strict_system_vpn_open_settings">Open system VPN settings</string>
     <string name="strict_no_exit_configured">No usable upstream exit is configured: all public TCP traffic will be blocked. Enter and enable an upstream exit.</string>
     <string name="flight_detail_strict_no_exit">Strict mode: no upstream exit configured</string>
 </resources>

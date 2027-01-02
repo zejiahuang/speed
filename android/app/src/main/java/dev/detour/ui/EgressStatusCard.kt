@@ -1,6 +1,7 @@
 package dev.detour.ui
 
 import android.content.Intent
+import android.provider.Settings
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -25,6 +26,8 @@ import dev.detour.core.Kernel
 import dev.detour.core.KernelState
 import dev.detour.core.Prefs
 import dev.detour.core.FlightReport
+import dev.detour.core.SystemVpnGuard
+import dev.detour.core.SystemVpnPosture
 import dev.detour.ui.components.DetourCard
 import kotlinx.coroutines.delay
 
@@ -44,10 +47,12 @@ fun EgressStatusCard(modifier: Modifier = Modifier) {
     val status by KernelState.status.collectAsState()
     val kernelStats by KernelState.stats.collectAsState()
     var stats by remember { mutableStateOf<Kernel.IpStats?>(null) }
+    var systemVpnPosture by remember { mutableStateOf(SystemVpnGuard.read(context)) }
     var selectedFlightId by remember { mutableStateOf<Long?>(null) }
     LaunchedEffect(Unit) {
         while (true) {
             stats = KernelState.ipStats?.invoke()
+            systemVpnPosture = SystemVpnGuard.read(context)
             delay(1_000L)
         }
     }
@@ -127,6 +132,34 @@ fun EgressStatusCard(modifier: Modifier = Modifier) {
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
+                Text(
+                    text = stringResource(
+                        when (systemVpnPosture) {
+                            SystemVpnPosture.NOT_ALWAYS_ON -> R.string.strict_system_vpn_not_always_on
+                            SystemVpnPosture.ALWAYS_ON_WITHOUT_LOCKDOWN -> R.string.strict_system_vpn_no_lockdown
+                            SystemVpnPosture.LOCKED_DOWN -> R.string.strict_system_vpn_locked_down
+                        },
+                    ),
+                    style = MaterialTheme.typography.labelMedium,
+                    color = if (systemVpnPosture == SystemVpnPosture.LOCKED_DOWN) {
+                        MaterialTheme.colorScheme.primary
+                    } else {
+                        MaterialTheme.colorScheme.error
+                    },
+                )
+                if (systemVpnPosture != SystemVpnPosture.LOCKED_DOWN) {
+                    TextButton(
+                        onClick = {
+                            runCatching {
+                                context.startActivity(
+                                    Intent(Settings.ACTION_VPN_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                                )
+                            }
+                        },
+                    ) {
+                        Text(stringResource(R.string.strict_system_vpn_open_settings))
+                    }
+                }
             }
             exits.forEach { exit ->
                 val role = when (exit.label) {

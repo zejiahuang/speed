@@ -293,6 +293,10 @@
     <string name="strict_counters">已阻断公网 TCP %1$d 次，UDP（含 QUIC 与公网 DNS）%2$d 次</string>
     <string name="strict_allowances">允许直连：局域网、本机地址、显式本地重写，以及规则内的本地 DNS 应答。公网 UDP/QUIC 与公网 DNS 没有上游传输，会被阻断。</string>
     <string name="strict_boundary">仅覆盖本应用 VPN 运行期间。若需 VPN 未建立、应用被停止或设备重启时也禁止联网，请在系统设置启用 Always-on VPN 和“无 VPN 时阻止连接”。代理与 Root 模式不受此开关保护。</string>
+    <string name="strict_system_vpn_not_always_on">系统保护尚未启用：应用被停止、重启或 VPN 尚未建立时，本应用无法继续拦截流量。</string>
+    <string name="strict_system_vpn_no_lockdown">已设为始终开启的 VPN，但尚未启用“无 VPN 时阻止连接”；系统重连或 VPN 启动失败时仍可能短暂放行。</string>
+    <string name="strict_system_vpn_locked_down">系统已设为始终开启，并启用了“无 VPN 时阻止连接”。请保持该设置与严格模式同时开启。</string>
+    <string name="strict_system_vpn_open_settings">打开系统 VPN 设置</string>
     <string name="strict_no_exit_configured">尚未配置可用的上游出口：所有公网 TCP 会被阻断。请填写并启用上游出口。</string>
     <string name="flight_title">最近完成的连接</string>
     <string name="flight_summary">仅保留最近 %1$d 条路由、阶段与流量统计，不含正文或凭据；已淘汰 %2$d 条。点按一条记录查看时间线</string>
