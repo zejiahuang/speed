@@ -420,10 +420,34 @@ object Kernel {
      * question the rules screen asks: a domain row wants "what do we know about
      * the addresses this domain resolves to". [verdictsFor] answers it.
      */
+    /** Circuit state of one configured upstream exit, as reported by the kernel. */
+    data class ExitHealth(
+        val index: Int,
+        val label: String,
+        val address: String,
+        val state: String,
+        val consecutiveFailures: Long,
+        val lastFailure: String?,
+        val retryInMs: Long?,
+    )
+
+    /** One bounded, credential-free exit circuit transition. */
+    data class ExitEvent(
+        val ageMs: Long,
+        val index: Int,
+        val label: String,
+        val address: String,
+        val kind: String,
+        val reason: String?,
+        val retryInMs: Long?,
+    )
+
     data class IpStats(
         val addresses: List<AddressStat>,
         val certificates: List<CertificateVerdict>,
         val healing: HealingSnapshot? = null,
+        val egress: List<ExitHealth> = emptyList(),
+        val egressEvents: List<ExitEvent> = emptyList(),
     ) {
         /**
          * Lookup indices, built once on first use.
@@ -472,6 +496,8 @@ object Kernel {
                 val root = JSONObject(json)
                 val addresses = root.optJSONArray("addresses") ?: JSONArray()
                 val certificates = root.optJSONArray("certificates") ?: JSONArray()
+                val egress = root.optJSONArray("egress") ?: JSONArray()
+                val egressEvents = root.optJSONArray("egress_events") ?: JSONArray()
                 val healing = root.optJSONObject("healing")?.let { snapshot ->
                     val domains = snapshot.optJSONArray("domains") ?: JSONArray()
                     HealingSnapshot(
@@ -563,6 +589,32 @@ object Kernel {
                         }
                     },
                     healing = healing,
+                    egress = (0 until egress.length()).mapNotNull { index ->
+                        egress.optJSONObject(index)?.let { row ->
+                            ExitHealth(
+                                index = row.optInt("index"),
+                                label = row.optString("label"),
+                                address = row.optString("address"),
+                                state = row.optString("state"),
+                                consecutiveFailures = row.optLong("consecutive_failures"),
+                                lastFailure = row.optStringOrNull("last_failure"),
+                                retryInMs = row.optLongOrNull("retry_in_ms"),
+                            )
+                        }
+                    },
+                    egressEvents = (0 until egressEvents.length()).mapNotNull { index ->
+                        egressEvents.optJSONObject(index)?.let { row ->
+                            ExitEvent(
+                                ageMs = row.optLong("age_ms"),
+                                index = row.optInt("index"),
+                                label = row.optString("label"),
+                                address = row.optString("address"),
+                                kind = row.optString("kind"),
+                                reason = row.optStringOrNull("reason"),
+                                retryInMs = row.optLongOrNull("retry_in_ms"),
+                            )
+                        }
+                    },
                 )
             }
         }

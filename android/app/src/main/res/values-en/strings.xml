@@ -252,6 +252,22 @@
     <string name="settings_upstream_backup_add">Add backup exit</string>
     <string name="settings_upstream_backup_remove">Remove this backup exit</string>
     <string name="settings_upstream_backup_number">Backup exit %1$d</string>
+    <string name="egress_title">Upstream exit status</string>
+    <string name="egress_summary">%1$d configured, %2$d currently usable</string>
+    <string name="egress_none_available">No upstream exit is usable. Traffic covered by the upstream rules is temporarily blocked and will not fall back to direct. The kernel will retry one exit at low priority after cooldown; check the exit settings as well.</string>
+    <string name="egress_primary">Primary</string>
+    <string name="egress_backup">Backup</string>
+    <string name="egress_exit_number">Exit %1$d</string>
+    <string name="egress_state_closed">Usable</string>
+    <string name="egress_state_open">Circuit open, cooling down</string>
+    <string name="egress_state_half_open">Awaiting low-priority probe</string>
+    <string name="egress_failures">%1$d consecutive failures</string>
+    <string name="egress_last_failure">Last failure: %1$s</string>
+    <string name="egress_retry_seconds">One probe allowed in about %1$d seconds</string>
+    <string name="egress_events_title">Recent failover events</string>
+    <string name="egress_event_open">circuit opened</string>
+    <string name="egress_event_closed">recovered</string>
+    <string name="egress_event_half_open">probe allowed</string>
     <!-- The upstream resolver: who answers names the rule set does not own. A
          selection, not a switch — the transport (DoH) is an implementation
          detail, and the thing being chosen is the resolver. -->

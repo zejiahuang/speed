@@ -252,6 +252,22 @@
     <string name="settings_upstream_backup_add">添加备用出口</string>
     <string name="settings_upstream_backup_remove">删除此备用出口</string>
     <string name="settings_upstream_backup_number">备用出口 %1$d</string>
+    <string name="egress_title">上游出口状态</string>
+    <string name="egress_summary">已配置 %1$d 个出口，%2$d 个当前可用</string>
+    <string name="egress_none_available">没有可用的上游出口：受上游规则保护的流量暂时会被阻断，不会回退直连。冷却结束后内核会自动低优先级复测，也可以检查出口配置。</string>
+    <string name="egress_primary">主出口</string>
+    <string name="egress_backup">备用出口</string>
+    <string name="egress_exit_number">出口 %1$d</string>
+    <string name="egress_state_closed">可用</string>
+    <string name="egress_state_open">已熔断，冷却中</string>
+    <string name="egress_state_half_open">等待低优先级复测</string>
+    <string name="egress_failures">连续失败 %1$d 次</string>
+    <string name="egress_last_failure">最近失败：%1$s</string>
+    <string name="egress_retry_seconds">约 %1$d 秒后允许一次复测</string>
+    <string name="egress_events_title">最近切换记录</string>
+    <string name="egress_event_open">熔断</string>
+    <string name="egress_event_closed">恢复</string>
+    <string name="egress_event_half_open">进入复测</string>
     <!-- The upstream resolver: who answers names the rule set does not own. A
          selection, not a switch — the transport (DoH) is an implementation
          detail, and the thing being chosen is the resolver. -->

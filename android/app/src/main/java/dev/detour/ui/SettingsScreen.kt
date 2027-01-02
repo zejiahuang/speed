@@ -1039,6 +1039,9 @@ fun SettingsScreen(
                         checked = prefs.upstreamProxyEnabled,
                         onChange = { prefs.updateUpstreamProxyEnabled(it) },
                     )
+                    EgressStatusCard(
+                        modifier = Modifier.padding(horizontal = spacing.lg, vertical = spacing.sm),
+                    )
                     Text(
                         stringResource(R.string.settings_upstream_backup_title),
                         modifier = Modifier.padding(horizontal = spacing.lg, vertical = spacing.xs),

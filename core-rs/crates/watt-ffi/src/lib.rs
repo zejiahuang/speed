@@ -1105,7 +1105,62 @@ pub(crate) fn ip_stats_json(engine: &WattEngine) -> String {
         }
         json.push_str("]}");
     }
-    json.push_str("]}}");
+    json.push_str("]},\"egress\":[");
+    for (position, exit) in engine.engine.egress_snapshots().into_iter().enumerate() {
+        if position > 0 {
+            json.push(',');
+        }
+        json.push_str("{\"index\":");
+        json.push_str(&exit.index.to_string());
+        json.push_str(",\"label\":");
+        push_json_string(&mut json, exit.label);
+        json.push_str(",\"address\":");
+        push_json_string(&mut json, &exit.address.to_string());
+        json.push_str(",\"state\":");
+        let (state, retry_in_ms) = match exit.state {
+            watt_stack::egress::ExitState::Closed => ("closed", None),
+            watt_stack::egress::ExitState::Open { until } => (
+                "open",
+                Some(until.saturating_duration_since(now).as_millis() as u64),
+            ),
+            watt_stack::egress::ExitState::HalfOpen { .. } => ("half_open", None),
+        };
+        push_json_string(&mut json, state);
+        json.push_str(",\"consecutive_failures\":");
+        json.push_str(&exit.consecutive_failures.to_string());
+        json.push_str(",\"last_failure\":");
+        push_optional_string(&mut json, exit.last_failure);
+        json.push_str(",\"retry_in_ms\":");
+        push_optional_u64(&mut json, retry_in_ms);
+        json.push('}');
+    }
+    json.push_str("],\"egress_events\":[");
+    for (position, event) in engine.engine.egress_events().iter().enumerate() {
+        if position > 0 {
+            json.push(',');
+        }
+        json.push_str("{\"age_ms\":");
+        json.push_str(&(now.saturating_duration_since(event.at).as_millis() as u64).to_string());
+        json.push_str(",\"index\":");
+        json.push_str(&event.index.to_string());
+        json.push_str(",\"label\":");
+        push_json_string(&mut json, event.label);
+        json.push_str(",\"address\":");
+        push_json_string(&mut json, &event.address.to_string());
+        json.push_str(",\"kind\":");
+        push_json_string(&mut json, event.kind);
+        json.push_str(",\"reason\":");
+        push_optional_string(&mut json, event.reason);
+        json.push_str(",\"retry_in_ms\":");
+        push_optional_u64(
+            &mut json,
+            event
+                .until
+                .map(|until| until.saturating_duration_since(now).as_millis() as u64),
+        );
+        json.push('}');
+    }
+    json.push_str("]}");
     json
 }
 

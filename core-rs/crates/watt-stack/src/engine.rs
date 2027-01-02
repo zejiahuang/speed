@@ -216,6 +216,16 @@ impl<D: PacketDevice> Engine<D> {
         self.tcp.healing_now_ms(Instant::now())
     }
 
+    /// Current circuit state of every configured upstream exit, primary first.
+    pub fn egress_snapshots(&self) -> Vec<crate::egress::ExitSnapshot> {
+        self.tcp.egress_snapshots(Instant::now())
+    }
+
+    /// Bounded transition history explaining automatic exit failover/recovery.
+    pub fn egress_events(&self) -> &[crate::egress::ExitEvent] {
+        self.tcp.egress_events()
+    }
+
     /// Bounded, credential-free snapshot of measured health for the next run.
     pub fn export_healing_state(&self) -> String {
         self.tcp.export_healing_state(Instant::now())

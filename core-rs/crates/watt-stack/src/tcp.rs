@@ -1021,6 +1021,16 @@ impl TcpRelay {
         self.healing.export_state(self.monotonic_ms(now))
     }
 
+    /// Credential-free upstream exit health for the status/diagnostic surface.
+    pub(crate) fn egress_snapshots(&self, now: Instant) -> Vec<crate::egress::ExitSnapshot> {
+        self.egress.snapshots(now)
+    }
+
+    /// Bounded recent circuit transitions (open, half-open, recovered).
+    pub(crate) fn egress_events(&self) -> &[crate::egress::ExitEvent] {
+        self.egress.events()
+    }
+
     pub(crate) fn restore_healing_state(
         &mut self,
         json: &str,
@@ -1606,6 +1616,11 @@ impl TcpRelay {
         // and the loop below holds `self.flows` mutably, so the decrement happens
         // once, after the scan.
         let mut connected = 0usize;
+        // Connecting dials that leave the window because of a refusal or a
+        // timeout must give their handshake-budget slot back just like a
+        // successful connect does. Otherwise every dead exit permanently
+        // consumes one of the `max_dialing` slots.
+        let mut failed_connecting = 0usize;
         let mut accepted = 0usize;
         let mut refused = 0usize;
         {
@@ -1628,6 +1643,7 @@ impl TcpRelay {
                         if now.saturating_duration_since(up.started_at) > budget {
                             // Still dialling and out of patience: rotate the window.
                             failures.push((index, up.target, "timed out"));
+                            failed_connecting += 1;
                         }
                         continue;
                     }
@@ -1640,6 +1656,7 @@ impl TcpRelay {
                         Err(err) if is_retryable(&err) => continue,
                         Err(_) => {
                             failures.push((index, up.target, "refused"));
+                            failed_connecting += 1;
                             continue;
                         }
                     }
@@ -1680,7 +1697,7 @@ impl TcpRelay {
             }
         }
 
-        self.dialing = self.dialing.saturating_sub(connected);
+        self.dialing = self.dialing.saturating_sub(connected + failed_connecting);
         stats.proxy_handshakes += accepted as u64;
         stats.proxy_refusals += refused as u64;
 
@@ -5178,6 +5195,7 @@ mod tests {
                 // Keep the harness' short virtual-clock budget focused on the
                 // handover itself; production staggers new dials by 250 ms.
                 race_launch_interval: Duration::from_millis(1),
+                connect_stagger: Duration::from_millis(1),
                 ..StackConfig::default()
             },
             NoProtector,
