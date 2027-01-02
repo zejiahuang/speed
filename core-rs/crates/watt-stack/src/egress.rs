@@ -101,7 +101,7 @@ impl EgressPool {
         if !exits.is_empty() {
             for config in backups.iter().take(31usize.saturating_sub(exits.len())) {
                 exits.push(Exit {
-                    config,
+                    config: config.clone(),
                     label: "backup",
                     state: ExitState::Closed,
                     consecutive_failures: 0,
