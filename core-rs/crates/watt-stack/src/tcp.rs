@@ -40,6 +40,7 @@ use crate::config::{StackConfig, Stats};
 use crate::discovery::{ttl_duration, Discovery, DiscoveryEvent};
 use crate::egress::{EgressPool, EXIT_COOLDOWN};
 use crate::flow::FlowKey;
+use crate::flight::{FlightRecord, FlightRecorder};
 use crate::healing::{
     AdmissionReason, AttemptResult, CandidatePool, DomainSnapshot, FailureKind, HealingConfig,
     LookupGrant,
@@ -259,6 +260,9 @@ struct Upstream {
 #[derive(Debug)]
 struct TcpFlow {
     key: FlowKey,
+    /// Relay-local identity for the bounded flight recorder. Zero until the
+    /// relay inserts the flow.
+    flight_id: u64,
     /// Targets in preference order, from the routing decision.
     candidates: Vec<SocketAddr>,
     /// The next candidate that has not been dialled yet.
@@ -511,6 +515,7 @@ impl TcpFlow {
     ) -> Self {
         Self {
             key,
+            flight_id: 0,
             candidates,
             next_candidate: 0,
             failed_exits: 0,
@@ -833,6 +838,9 @@ pub struct TcpRelay {
     /// the relay only ever reads it — which is what keeps one handshake from
     /// stalling every other flow.
     verdicts: Verdicts,
+    /// Completed TCP flights. Bounded independently of the live flow table.
+    flight: FlightRecorder,
+    next_flight_id: u64,
     /// Whether the certificate check runs at all. See `StackConfig`.
     certificate_check: bool,
     /// Per-domain address health measured from real dials. This is an ordering
@@ -927,6 +935,8 @@ impl TcpRelay {
             fd_index: HashMap::new(),
             dialing: 0,
             verdicts,
+            flight: FlightRecorder::new(),
+            next_flight_id: 1,
             certificate_check,
             healing: CandidatePool::new(HealingConfig::default()),
             discovery: Discovery::new(),
@@ -1000,6 +1010,16 @@ impl TcpRelay {
     }
 
     /// Candidate health for the domain detail view, if the pool has ever seen it.
+    /// Completed connections in chronological order. The recorder is bounded;
+    /// `flight_dropped` accounts for records evicted by newer flights.
+    pub fn flight_records(&self) -> &VecDeque<FlightRecord> {
+        self.flight.records()
+    }
+
+    pub fn flight_dropped(&self) -> u64 {
+        self.flight.dropped()
+    }
+
     pub(crate) fn candidate_snapshot(&self, host: &str, now: Instant) -> Option<DomainSnapshot> {
         self.healing.snapshot(host, self.monotonic_ms(now))
     }
@@ -1420,9 +1440,11 @@ impl TcpRelay {
                 self.note_candidates(name, admission, &flow.candidates, now);
                 let health_order = self.healing.rank(name, self.monotonic_ms(now));
                 flow.order_by_health(&health_order);
-                if !self.certificate_check {
-                    // Off: the flow dials exactly as it did before this existed.
-                    self.flows.insert(handle, flow);
+            if !self.certificate_check {
+                // Off: the flow dials exactly as it did before this existed.
+                flow.flight_id = self.next_flight_id;
+                self.next_flight_id = self.next_flight_id.wrapping_add(1).max(1);
+                self.flows.insert(handle, flow);
                     continue;
                 }
 
@@ -1457,7 +1479,9 @@ impl TcpRelay {
                 }
             }
 
-            self.flows.insert(handle, flow);
+        flow.flight_id = self.next_flight_id;
+        self.next_flight_id = self.next_flight_id.wrapping_add(1).max(1);
+        self.flows.insert(handle, flow);
             stats.tcp_flows_opened += 1;
 
             // Refill the pool so a parallel connection does not have to wait for a
@@ -2663,6 +2687,44 @@ impl TcpRelay {
                         planner.report_outcome(target.ip(), Outcome::Healthy, now);
                     }
                 }
+                // Freeze the measured flight before the winner's metadata is
+                // unlinked. This is metadata only: no payload or credentials.
+                let winner = flow.winner_target();
+                let winner_exit = flow
+                    .winner
+                    .and_then(|index| flow.upstreams.get(index))
+                    .and_then(|upstream| upstream.exit);
+                let outcome = match (winner, flow.failed, flow.bytes_from_upstream) {
+                    (None, true, _) => "connect_failed",
+                    (None, false, _) => "closed_early",
+                    (Some(_), _, received) if received > 0 => "response_received",
+                    (Some(_), _, 0) if flow.bytes_to_upstream > 0 => "sent_no_response",
+                    (Some(_), _, 0) => "connected_no_data",
+                };
+                self.flight.push(FlightRecord {
+                    id: flow.flight_id,
+                    opened_ms: flow
+                        .opened_at
+                        .saturating_duration_since(self.epoch)
+                        .as_millis()
+                        .min(u64::MAX as u128) as u64,
+                    duration_ms: now
+                        .saturating_duration_since(flow.opened_at)
+                        .as_millis()
+                        .min(u64::MAX as u128) as u64,
+                    host: flow.host.clone(),
+                    source: flow.key.src,
+                    destination: flow.key.dst,
+                    reason: flow.reason,
+                    steered: flow.steered,
+                    candidates: flow.candidates.len(),
+                    winner,
+                    exit_index: winner_exit,
+                    exit_label: winner_exit.and_then(|index| self.egress.label(index)),
+                    bytes_up: flow.bytes_to_upstream,
+                    bytes_down: flow.bytes_from_upstream,
+                    outcome,
+                });
             }
             self.sockets.remove(handle);
             stats.tcp_flows_closed += 1;

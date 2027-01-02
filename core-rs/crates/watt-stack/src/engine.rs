@@ -226,6 +226,15 @@ impl<D: PacketDevice> Engine<D> {
         self.tcp.egress_events()
     }
 
+    /// Completed TCP flights in chronological order (bounded ring).
+    pub fn flight_records(&self) -> &std::collections::VecDeque<crate::flight::FlightRecord> {
+        self.tcp.flight_records()
+    }
+
+    pub fn flight_dropped(&self) -> u64 {
+        self.tcp.flight_dropped()
+    }
+
     /// Bounded, credential-free snapshot of measured health for the next run.
     pub fn export_healing_state(&self) -> String {
         self.tcp.export_healing_state(Instant::now())

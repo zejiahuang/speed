@@ -91,6 +91,7 @@ pub mod doh;
 pub mod egress;
 pub mod engine;
 pub mod flow;
+pub mod flight;
 pub mod healing;
 pub mod packet;
 pub mod planner;

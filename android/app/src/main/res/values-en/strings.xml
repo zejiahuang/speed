@@ -268,6 +268,13 @@
     <string name="egress_event_open">circuit opened</string>
     <string name="egress_event_closed">recovered</string>
     <string name="egress_event_half_open">probe allowed</string>
+    <string name="flight_title">Recent completed connections</string>
+    <string name="flight_summary">Only the latest %1$d routing and byte-count records are kept, without payload or credentials; %2$d evicted</string>
+    <string name="flight_response">response received</string>
+    <string name="flight_sent_no_response">sent, no response</string>
+    <string name="flight_connected_no_data">connected, no data</string>
+    <string name="flight_connect_failed">exit connection failed</string>
+    <string name="flight_closed_early">closed before connecting</string>
     <!-- The upstream resolver: who answers names the rule set does not own. A
          selection, not a switch — the transport (DoH) is an implementation
          detail, and the thing being chosen is the resolver. -->

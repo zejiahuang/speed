@@ -432,22 +432,46 @@ object Kernel {
     )
 
     /** One bounded, credential-free exit circuit transition. */
-    data class ExitEvent(
+data class ExitEvent(
         val ageMs: Long,
         val index: Int,
         val label: String,
         val address: String,
         val kind: String,
         val reason: String?,
-        val retryInMs: Long?,
-    )
+    val retryInMs: Long?,
+)
 
-    data class IpStats(
+/** Mirrors the bounded ring in watt-stack's flight recorder. */
+const val MAX_FLIGHT_RECORDS = 64
+
+/** Final measured shape of one relayed TCP connection; never payload data. */
+data class ConnectionFlight(
+    val id: Long,
+    val openedMs: Long,
+    val durationMs: Long,
+    val host: String?,
+    val source: String,
+    val destination: String,
+    val reason: String,
+    val steered: Boolean,
+    val candidates: Int,
+    val winner: String?,
+    val exitIndex: Int?,
+    val exitLabel: String?,
+    val bytesUp: Long,
+    val bytesDown: Long,
+    val outcome: String,
+)
+
+data class IpStats(
         val addresses: List<AddressStat>,
         val certificates: List<CertificateVerdict>,
         val healing: HealingSnapshot? = null,
-        val egress: List<ExitHealth> = emptyList(),
-        val egressEvents: List<ExitEvent> = emptyList(),
+    val egress: List<ExitHealth> = emptyList(),
+    val egressEvents: List<ExitEvent> = emptyList(),
+    val connections: List<ConnectionFlight> = emptyList(),
+    val connectionsDropped: Long = 0,
     ) {
         /**
          * Lookup indices, built once on first use.
@@ -496,8 +520,9 @@ object Kernel {
                 val root = JSONObject(json)
                 val addresses = root.optJSONArray("addresses") ?: JSONArray()
                 val certificates = root.optJSONArray("certificates") ?: JSONArray()
-                val egress = root.optJSONArray("egress") ?: JSONArray()
-                val egressEvents = root.optJSONArray("egress_events") ?: JSONArray()
+        val egress = root.optJSONArray("egress") ?: JSONArray()
+        val egressEvents = root.optJSONArray("egress_events") ?: JSONArray()
+        val connections = root.optJSONArray("connections") ?: JSONArray()
                 val healing = root.optJSONObject("healing")?.let { snapshot ->
                     val domains = snapshot.optJSONArray("domains") ?: JSONArray()
                     HealingSnapshot(
@@ -602,7 +627,7 @@ object Kernel {
                             )
                         }
                     },
-                    egressEvents = (0 until egressEvents.length()).mapNotNull { index ->
+            egressEvents = (0 until egressEvents.length()).mapNotNull { index ->
                         egressEvents.optJSONObject(index)?.let { row ->
                             ExitEvent(
                                 ageMs = row.optLong("age_ms"),
@@ -613,9 +638,31 @@ object Kernel {
                                 reason = row.optStringOrNull("reason"),
                                 retryInMs = row.optLongOrNull("retry_in_ms"),
                             )
-                        }
-                    },
-                )
+                }
+            },
+            connections = (0 until connections.length()).mapNotNull { index ->
+                connections.optJSONObject(index)?.let { row ->
+                    ConnectionFlight(
+                        id = row.optLong("id"),
+                        openedMs = row.optLong("opened_ms"),
+                        durationMs = row.optLong("duration_ms"),
+                        host = row.optStringOrNull("host"),
+                        source = row.optString("source"),
+                        destination = row.optString("destination"),
+                        reason = row.optString("reason"),
+                        steered = row.optBoolean("steered"),
+                        candidates = row.optInt("candidates"),
+                        winner = row.optStringOrNull("winner"),
+                        exitIndex = if (row.isNull("exit_index")) null else row.optInt("exit_index"),
+                        exitLabel = row.optStringOrNull("exit_label"),
+                        bytesUp = row.optLong("bytes_up"),
+                        bytesDown = row.optLong("bytes_down"),
+                        outcome = row.optString("outcome"),
+                    )
+                }
+            },
+            connectionsDropped = root.optLong("connections_dropped"),
+        )
             }
         }
     }

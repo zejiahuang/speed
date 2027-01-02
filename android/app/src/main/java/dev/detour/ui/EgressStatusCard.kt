@@ -143,6 +143,50 @@ fun EgressStatusCard(modifier: Modifier = Modifier) {
                     )
                 }
             }
+            val flights = stats?.connections.orEmpty()
+            if (flights.isNotEmpty()) {
+                Text(
+                    text = stringResource(R.string.flight_title),
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurface,
+                )
+                Text(
+                    text = stringResource(
+                        R.string.flight_summary,
+                        dev.detour.core.MAX_FLIGHT_RECORDS,
+                        stats?.connectionsDropped ?: 0L,
+                    ),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                flights.takeLast(3).asReversed().forEach { flight ->
+                    val outcome = when (flight.outcome) {
+                        "response_received" -> stringResource(R.string.flight_response)
+                        "sent_no_response" -> stringResource(R.string.flight_sent_no_response)
+                        "connected_no_data" -> stringResource(R.string.flight_connected_no_data)
+                        "connect_failed" -> stringResource(R.string.flight_connect_failed)
+                        "closed_early" -> stringResource(R.string.flight_closed_early)
+                        else -> flight.outcome
+                    }
+                    val route = when (flight.exitLabel) {
+                        "primary" -> stringResource(R.string.egress_primary)
+                        "backup" -> stringResource(R.string.egress_backup)
+                        else -> flight.exitLabel ?: "direct"
+                    }
+                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text(
+                            text = "${flight.host ?: flight.destination} · $outcome",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurface,
+                        )
+                        Text(
+                            text = "$route · ${flight.durationMs} ms · ↑${flight.bytesUp} B · ↓${flight.bytesDown} B",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
+            }
         }
     }
 }

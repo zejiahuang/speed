@@ -1160,7 +1160,46 @@ pub(crate) fn ip_stats_json(engine: &WattEngine) -> String {
         );
         json.push('}');
     }
-    json.push_str("]}");
+    json.push_str("],\"connections\":[");
+    for (position, flight) in engine.engine.flight_records().iter().enumerate() {
+        if position > 0 {
+            json.push(',');
+        }
+        json.push_str("{\"id\":");
+        json.push_str(&flight.id.to_string());
+        json.push_str(",\"opened_ms\":");
+        json.push_str(&flight.opened_ms.to_string());
+        json.push_str(",\"duration_ms\":");
+        json.push_str(&flight.duration_ms.to_string());
+        json.push_str(",\"host\":");
+        push_optional_string(&mut json, flight.host.as_deref());
+        json.push_str(",\"source\":");
+        push_json_string(&mut json, &flight.source.to_string());
+        json.push_str(",\"destination\":");
+        push_json_string(&mut json, &flight.destination.to_string());
+        json.push_str(",\"reason\":");
+        push_json_string(&mut json, flight.reason);
+        json.push_str(",\"steered\":");
+        json.push_str(if flight.steered { "true" } else { "false" });
+        json.push_str(",\"candidates\":");
+        json.push_str(&flight.candidates.to_string());
+        json.push_str(",\"winner\":");
+        push_optional_string(&mut json, flight.winner.map(|a| a.to_string()).as_deref());
+        json.push_str(",\"exit_index\":");
+        push_optional_u64(&mut json, flight.exit_index.map(|i| i as u64));
+        json.push_str(",\"exit_label\":");
+        push_optional_string(&mut json, flight.exit_label);
+        json.push_str(",\"bytes_up\":");
+        json.push_str(&flight.bytes_up.to_string());
+        json.push_str(",\"bytes_down\":");
+        json.push_str(&flight.bytes_down.to_string());
+        json.push_str(",\"outcome\":");
+        push_json_string(&mut json, flight.outcome);
+        json.push('}');
+    }
+    json.push_str("],\"connections_dropped\":");
+    json.push_str(&engine.engine.flight_dropped().to_string());
+    json.push('}');
     json
 }
 

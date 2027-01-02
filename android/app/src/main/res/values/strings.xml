@@ -268,6 +268,13 @@
     <string name="egress_event_open">熔断</string>
     <string name="egress_event_closed">恢复</string>
     <string name="egress_event_half_open">进入复测</string>
+    <string name="flight_title">最近完成的连接</string>
+    <string name="flight_summary">仅保留最近 %1$d 条路由与流量统计，不含正文或凭据；已淘汰 %2$d 条</string>
+    <string name="flight_response">已收到响应</string>
+    <string name="flight_sent_no_response">已发送，未收到响应</string>
+    <string name="flight_connected_no_data">已连接，无流量</string>
+    <string name="flight_connect_failed">未能建立出口连接</string>
+    <string name="flight_closed_early">连接前已关闭</string>
     <!-- The upstream resolver: who answers names the rule set does not own. A
          selection, not a switch — the transport (DoH) is an implementation
          detail, and the thing being chosen is the resolver. -->
