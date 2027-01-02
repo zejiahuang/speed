@@ -4,6 +4,14 @@ name: 每日刷新 Watt 规则
 # rules/watt.txt 并提交；应用仍从本仓库读取快照，不需要重新发版。
 # 手动触发用于立刻验证转换、校验和提交链路。
 on:
+  push:
+    branches:
+      - main
+      - fix/audit-rust-kernel # temporary: exercise this workflow before it reaches main
+    paths:
+      - tools/make-watt-rules.py
+      - tools/test_make_watt_rules.py
+      - .github/workflows/refresh-watt-rules.yml
   schedule:
     # 18:43 UTC = 北京时间次日 02:43。避开整点和测试版发布任务。
     - cron: "43 18 * * *"
