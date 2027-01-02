@@ -46,6 +46,7 @@ use crate::healing::{
 use crate::packet::{self, PROTO_TCP};
 use crate::planner::Planner;
 use crate::poller::{Poller, INTEREST_READ, INTEREST_WRITE};
+use crate::recovery::ProbeRecovery;
 use crate::sni;
 use crate::upstream::{is_retryable, ConnectState, Protector, UpstreamSocket};
 use crate::upstream_proxy::{Handshake, ProxyConfig, Step};
@@ -841,6 +842,10 @@ pub struct TcpRelay {
     /// Transport work runs off-thread; answers enter the same health pool as
     /// routing hints and measured dials, tagged with their provider and TTL.
     discovery: Discovery,
+    /// Low-priority background revalidation of quarantined addresses. At most
+    /// `max_concurrent_probes` detached handshakes run at once; results enter
+    /// the health pool only through the lease-checked scheduler.
+    recovery: ProbeRecovery,
 }
 
 impl std::fmt::Debug for TcpRelay {
@@ -922,6 +927,7 @@ impl TcpRelay {
             upstream_proxy,
             healing: CandidatePool::new(HealingConfig::default()),
             discovery: Discovery::new(),
+            recovery: ProbeRecovery::new(),
         }
     }
 
@@ -978,6 +984,15 @@ impl TcpRelay {
                 }
             }
         }
+    }
+
+    /// Revalidate a few due quarantined addresses without blocking the relay.
+    /// Only a certificate covering the domain restores an address to Healthy;
+    /// failures extend its backoff and inconclusive handshakes defer retry.
+    fn poll_recovery(&mut self, now: Instant) {
+        let now_ms = self.monotonic_ms(now);
+        self.recovery
+            .poll(&mut self.healing, now_ms, self.certificate_check);
     }
 
     /// Candidate health for the domain detail view, if the pool has ever seen it.
@@ -1228,6 +1243,7 @@ impl TcpRelay {
 
         self.promote_accepted(now, planner, stats);
         self.poll_discovery(now);
+        self.poll_recovery(now);
         self.relay(now, planner, protector, stats);
 
         // Pass two: the bytes just queued into the stack's send buffers need a

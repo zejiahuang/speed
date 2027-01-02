@@ -94,6 +94,7 @@ pub mod healing;
 pub mod packet;
 pub mod planner;
 pub mod poller;
+mod recovery;
 pub mod sni;
 pub mod tcp;
 pub mod udp;
@@ -109,7 +110,7 @@ pub use flow::{FlowKey, ObservationCache};
 pub use healing::{
     AdmissionReason, AttemptResult, CandidatePool, CandidateSnapshot, CandidateState,
     DomainSnapshot, FailureCount, FailureKind, HealingConfig, LookupGrant, ObserveOutcome,
-    Origin, ProbeClaim, SelectionReason,
+    Origin, ProbeClaim, ProbeOutcome, SelectionReason,
 };
 pub use planner::{Decision, Planner};
 pub use poller::{PollEvent, Poller};

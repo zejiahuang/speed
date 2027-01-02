@@ -163,6 +163,18 @@ pub struct ProbeClaim {
     pub quarantined_until_ms: u64,
 }
 
+/// Result of one low-priority recovery probe.
+///
+/// An inconclusive probe is deliberately distinct from a failure: a server
+/// that only offers TLS 1.3, for example, did not prove that its address is
+/// bad. It keeps its quarantine, backs off, and is retried later.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ProbeOutcome {
+    Verified { first_byte_ms: u64 },
+    Failed(FailureKind),
+    Inconclusive,
+}
+
 /// Why a candidate is or is not preferred for the next dial.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CandidateState {
@@ -676,8 +688,53 @@ impl CandidatePool {
         true
     }
 
+    /// Feed back a background recovery probe. Only a certificate verified for
+    /// this name clears quarantine. A failed probe counts as another failure
+    /// and lengthens the backoff. An inconclusive probe leaves the measured
+    /// counters untouched and defers the next attempt without shortening an
+    /// existing, longer quarantine.
+    pub fn record_probe_outcome(
+        &mut self,
+        raw: &str,
+        addr: SocketAddr,
+        now_ms: u64,
+        outcome: ProbeOutcome,
+    ) -> bool {
+        match outcome {
+            ProbeOutcome::Verified { first_byte_ms } => {
+                self.record_outcome(raw, addr, now_ms, AttemptResult::Success { first_byte_ms })
+            }
+            ProbeOutcome::Failed(kind) => {
+                self.record_outcome(raw, addr, now_ms, AttemptResult::Failure(kind))
+            }
+            ProbeOutcome::Inconclusive => {
+                let retry_delay = self
+                    .config
+                    .base_quarantine_ms
+                    .min(self.config.max_quarantine_ms);
+                let Some(candidate) = normalize_domain(raw)
+                    .and_then(|domain| self.domains.get_mut(&domain))
+                    .and_then(|entry| entry.candidates.get_mut(&addr))
+                else {
+                    return false;
+                };
+                candidate.in_flight_since_ms = None;
+                let retry_at_ms = now_ms.saturating_add(retry_delay);
+                candidate.quarantined_until_ms = Some(
+                    candidate
+                        .quarantined_until_ms
+                        .map_or(retry_at_ms, |until| until.max(retry_at_ms)),
+                );
+                true
+            }
+        }
+    }
+
     /// Reserve due recovery probes in a deterministic order. Claims are global
-    /// across the pool and count against `max_concurrent_probes`.
+    /// across the pool and count against `max_concurrent_probes`. Only ports
+    /// expected to speak TLS are claimed: a plaintext listener has no
+    /// certificate with which to verify the name, so it is left for the normal
+    /// low-priority dial when its cooldown expires.
     pub fn claim_probes(&mut self, now_ms: u64, limit: usize) -> Vec<ProbeClaim> {
         let active = self
             .domains
@@ -706,7 +763,8 @@ impl CandidatePool {
                     let until = candidate.quarantined_until_ms?;
                     let ready = until <= now_ms
                         && candidate.fresh(now_ms)
-                        && !candidate.active_probe(now_ms, self.config.probe_lease_ms);
+                        && !candidate.active_probe(now_ms, self.config.probe_lease_ms)
+                        && watt_net::probe::tls_expected(addr.port());
                     ready.then_some((*addr, until, candidate.last_probe_claimed_at_ms))
                 })
                 .collect();
@@ -1397,5 +1455,104 @@ mod tests {
         let mut tiny = CandidatePool::new(HealingConfig { max_candidates_per_domain: 0, ..HealingConfig::default() });
         assert_eq!(tiny.restore_state(&valid, NOW + 20, 0), Ok(2));
         assert_eq!(tiny.snapshot("cdn.example", NOW + 20).unwrap().candidates.len(), 1, "config is bounded to at least one");
+    }
+
+    #[test]
+    fn recovery_probe_only_heals_on_verified_certificate_and_backs_off_failures() {
+        let mut pool = CandidatePool::new(HealingConfig {
+            failure_threshold: 1,
+            base_quarantine_ms: 1_000,
+            max_quarantine_ms: 8_000,
+            probe_lease_ms: 5_000,
+            ..HealingConfig::default()
+        });
+        pool.admit("cdn.example", AdmissionReason::RuleOwned, NOW);
+        observe(&mut pool, "cdn.example", 1, "cloudflare", 600_000, NOW);
+        assert!(pool.record_outcome(
+            "cdn.example",
+            address(1),
+            NOW,
+            AttemptResult::Failure(FailureKind::Timeout),
+        ));
+        let due = NOW + 1_000;
+        assert_eq!(pool.claim_probes(due, 4).len(), 1);
+
+        // An inconclusive handshake is not evidence that the address is bad.
+        // It releases the probe lease, keeps the counters, and defers retry.
+        assert!(pool.record_probe_outcome(
+            "cdn.example",
+            address(1),
+            due,
+            ProbeOutcome::Inconclusive,
+        ));
+        let deferred = pool.snapshot("cdn.example", due).unwrap();
+        let candidate_after_inconclusive = candidate(&deferred, 1);
+        assert_eq!(candidate_after_inconclusive.failures, 1);
+        assert_eq!(candidate_after_inconclusive.successes, 0);
+        assert_eq!(candidate_after_inconclusive.state, CandidateState::Quarantined { until_ms: due + 1_000 });
+        assert_eq!(deferred.earliest_retry_at_ms, Some(due + 1_000));
+        assert_eq!(candidate_after_inconclusive.selection, SelectionReason::CoolingDown { until_ms: due + 1_000 });
+        assert!(pool.claim_probes(due + 1, 4).is_empty(), "inconclusive probe is not retried immediately");
+
+        let second = due + 1_000;
+        assert_eq!(pool.claim_probes(second, 4).len(), 1);
+        assert!(pool.record_probe_outcome(
+            "cdn.example",
+            address(1),
+            second,
+            ProbeOutcome::Failed(FailureKind::Unreachable),
+        ));
+        let backed_off = pool.snapshot("cdn.example", second).unwrap();
+        let candidate_after_failure = candidate(&backed_off, 1);
+        assert_eq!(candidate_after_failure.failures, 2);
+        assert_eq!(candidate_after_failure.consecutive_failures, 2);
+        assert_eq!(candidate_after_failure.last_failure, Some(FailureKind::Unreachable));
+        assert_eq!(candidate_after_failure.state, CandidateState::Quarantined { until_ms: second + 2_000 });
+        assert!(pool.claim_probes(second + 1_999, 4).is_empty());
+
+        let third = second + 2_000;
+        assert_eq!(pool.claim_probes(third, 4).len(), 1);
+        assert!(pool.record_probe_outcome(
+            "cdn.example",
+            address(1),
+            third,
+            ProbeOutcome::Verified { first_byte_ms: 85 },
+        ));
+        let healed = pool.snapshot("cdn.example", third).unwrap();
+        let candidate_after_verify = candidate(&healed, 1);
+        assert_eq!(candidate_after_verify.state, CandidateState::Healthy);
+        assert_eq!(candidate_after_verify.successes, 1);
+        assert_eq!(candidate_after_verify.failures, 2, "lifetime evidence stays visible");
+        assert_eq!(candidate_after_verify.consecutive_failures, 0);
+        assert_eq!(candidate_after_verify.ewma_first_byte_ms, Some(85));
+        assert_eq!(candidate_after_verify.last_verified_at_ms, Some(third));
+        assert_eq!(healed.selected, Some(address(1)));
+        assert_eq!(healed.earliest_retry_at_ms, None);
+        assert!(pool.claim_probes(third + 60_000, 4).is_empty(), "a healed address is no longer a recovery target");
+    }
+
+    #[test]
+    fn recovery_probes_leave_plaintext_candidates_to_normal_dials() {
+        let mut pool = CandidatePool::new(HealingConfig {
+            failure_threshold: 1,
+            base_quarantine_ms: 1_000,
+            max_quarantine_ms: 8_000,
+            ..HealingConfig::default()
+        });
+        let tls = address(1);
+        let plaintext = SocketAddr::from(([192, 0, 2, 80], 80));
+        pool.admit("example.test", AdmissionReason::RuleOwned, NOW);
+        pool.observe("example.test", tls, "rules", Duration::from_secs(600), NOW);
+        pool.observe("example.test", plaintext, "rules", Duration::from_secs(600), NOW);
+        for target in [tls, plaintext] {
+            pool.record_outcome("example.test", target, NOW, AttemptResult::Failure(FailureKind::Refused));
+        }
+        let due = NOW + 1_000;
+        let claims = pool.claim_probes(due, 4);
+        assert_eq!(claims.iter().map(|claim| claim.addr).collect::<Vec<_>>(), vec![tls]);
+        let snapshot = pool.snapshot("example.test", due).unwrap();
+        let plain = snapshot.candidates.iter().find(|c| c.addr == plaintext).unwrap();
+        assert_eq!(plain.state, CandidateState::RecoveryDue { retry_at_ms: due });
+        assert_eq!(plain.selection, SelectionReason::Selected { rank: 1 }, "due address remains a last-resort dial target");
     }
 }
