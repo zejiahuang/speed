@@ -209,8 +209,9 @@ also aged. `tools/make-watt-rules.py` now reads Watt Toolkit's public anonymous 
 `https://api.steampp.net/accelerator/projectgroups` and converts a validated response into `rules/watt.txt`. The
 app still fetches the committed snapshot through gh-proxy / jsDelivr, so a refresh needs no release. The
 `refresh-watt-rules.yml` GitHub Actions workflow runs the offline tests, fetches and converts once a day, and commits
-only when the snapshot changed. A feed failure, non-JSON body, oversized response or suspicious drop in usable rules
-fails the run and leaves the previous snapshot in place.
+only when the snapshot changed. Changes to the converter, its tests or the workflow itself on `main` also trigger an
+immediate validation. A feed failure, non-JSON body, oversized response or suspicious drop in usable rules fails the
+run and leaves the previous snapshot in place.
 
 **This is a conservative conversion, not a copy of the Watt client.** Only `ProxyType=0` entries with whole-domain
 matches (`*.example.com` covers subdomains only) are converted, and output remains

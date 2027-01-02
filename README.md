@@ -181,7 +181,7 @@ Root 模式换掉了这个前提——它在本机以中间人身份终结 TLS�
 
 **Watt 仍是 Root 模式的固定源，也可在 VPN / 代理模式中手动选择。** 它的拨号名语义更适合 Root 的 TLS 终结与重拨；但它的 GitHub 覆盖并不等同于完整的 GitHub hosts 清单。旧版本曾把 Watt 设为默认，升级会把这个旧默认迁移到 `github-hosts`；如果之后又手动选回 Watt，则保留你的显式选择。VPN 规则只匹配 TCP / UDP 的已知域名和地址；私有 DNS、DoH、ECH 或 QUIC 等绕过明文域名观测的路径不在修复保证内。
 
-**清单为什么放在本仓库、又如何更新。** 之前用的 `/3` 汇总文档所在域名 `abhuang.dpdns.org` 已经**没有任何 DNS 记录**，而旧版脚本抄录的 SteamTools 2.8.6 源码清单也已过时。现在 `tools/make-watt-rules.py` 直接读取 Watt Toolkit 的官方匿名接口 `https://api.steampp.net/accelerator/projectgroups`，把经过校验的响应转换为 `rules/watt.txt`；应用仍通过 gh-proxy / jsDelivr 拉取仓库内快照，不需要发版。GitHub Actions 的 `refresh-watt-rules.yml` 每天运行离线测试、获取并转换一次，只有内容变化才提交。接口故障、非 JSON、响应过大或可用规则少于安全下限时整次刷新失败并保留上一版，不用空快照覆盖。
+**清单为什么放在本仓库、又如何更新。** 之前用的 `/3` 汇总文档所在域名 `abhuang.dpdns.org` 已经**没有任何 DNS 记录**，而旧版脚本抄录的 SteamTools 2.8.6 源码清单也已过时。现在 `tools/make-watt-rules.py` 直接读取 Watt Toolkit 的官方匿名接口 `https://api.steampp.net/accelerator/projectgroups`，把经过校验的响应转换为 `rules/watt.txt`；应用仍通过 gh-proxy / jsDelivr 拉取仓库内快照，不需要发版。GitHub Actions 的 `refresh-watt-rules.yml` 每天运行离线测试、获取并转换一次，只有内容变化才提交；`main` 上转换器、测试或工作流本身变更时也会立即验证一次。接口故障、非 JSON、响应过大或可用规则少于安全下限时整次刷新失败并保留上一版，不用空快照覆盖。
 
 **这是保守转换，不等于复制 Watt 客户端。** 只转换 `ProxyType=0` 且域名匹配为整域（`*.example.com` 只覆盖子域）的条目，输出仍是 `<拨号名或公网地址> <TAB> <原域名>`。官方列表里的重定向、路径限定、不兼容代理类型和落到其他规则内的上游不会强行转换；早先的具体规则优先，避免后出现的宽规则抢走流量。官方标记的忽略证书校验、伪造 SNI、伪造 User-Agent 都不会复制到应用配置，因此有些条目在 Watt 中能靠放宽 TLS 通过，在本应用里仍会正常校验证书并可能失败。上游字段是**拨号名**时，只有 Root 模式的 MITM 会终结 TLS 并把它换成 SNI；VPN / 代理模式不终结 TLS，客户端仍用原域名握手。**Root 模式是这份清单的完整形态，但规则条数不是对 Watt 全部功能的承诺。**
 
