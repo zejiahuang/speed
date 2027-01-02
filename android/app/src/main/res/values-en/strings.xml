@@ -801,6 +801,11 @@
     <string name="err_update_missing_fields">Missing versionCode or url</string>
     <string name="err_update_version_fallback">version %1$d</string>
     <string name="err_update_version_unparsable">Cannot parse the version number: %1$s</string>
+    <string name="err_update_redirect_insecure">The update address redirected to an insecure non-HTTPS connection</string>
+    <string name="err_update_redirect_credentials">The update redirect carries credentials, which is not allowed</string>
+    <string name="err_update_redirect_missing">The update server returned a redirect without a target address</string>
+    <string name="err_update_redirect_loop">The update address is stuck in a redirect loop</string>
+    <string name="err_update_too_many_redirects">The update address redirected too many times</string>
     <!-- Root mode's permission request. The picker's row is always drawn now and
          asking is what tapping it does, so a refusal needs its own answer rather
          than a row that silently does nothing. -->
