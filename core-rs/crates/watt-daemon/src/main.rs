@@ -125,7 +125,7 @@ fn run(options: &Options) -> Result<(), Box<dyn std::error::Error>> {
     //
     // Every source that was named contributes, and the documents are unioned per
     // domain before compiling. The default is one source: the Watt Toolkit
-    // snapshot in `rules/watt.txt` (100 rules, 82 of them dial names). The retired
+    // snapshot in `rules/watt.txt`, refreshed daily from its official feed. The retired
     // `/1` and `/2` endpoints are gone with their host's DNS record; `/2` was
     // never a default anyway, because its 862 addresses were all `127.0.0.1` and
     // `Planner::can_relay` refuses a non-overridden loopback target, so the 675

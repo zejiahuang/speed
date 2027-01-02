@@ -28,12 +28,13 @@ pub const DEFAULT_RULES_URL: &str = "";
 /// `rules/watt.txt`. It replaced the retired `abhuang.dpdns.org` aggregator,
 /// whose hostname no longer has any DNS record: every default that still pointed
 /// there produced a fetch that could never succeed. The snapshot is regenerated
-/// by `tools/make-watt-rules.py` from a SteamTools release, so it has no
-/// third-party availability to depend on beyond the URL below.
+/// by `tools/make-watt-rules.py` from Watt Toolkit's public anonymous feed and
+/// refreshed by a scheduled GitHub Actions workflow, so it has no third-party
+/// availability to depend on beyond the URL below.
 ///
 /// The document is hosts text, one rule per line, `<upstream> <TAB> <domain>`.
-/// Most rows name an upstream **dial name** rather than an address — 82 of the
-/// 100 in the snapshot — which `run` re-resolves on the same cadence as the
+/// Most rows name an upstream **dial name** rather than an address, which
+/// `run` re-resolves on the same cadence as the
 /// Android root mode. The rest are literal addresses. None are loopback
 /// placeholders, so the old `/2` problem does not apply: a loopback target is
 /// still rejected by `Planner::can_relay` (`watt-stack`, planner.rs), but the

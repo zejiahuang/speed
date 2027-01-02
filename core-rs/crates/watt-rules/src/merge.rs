@@ -1,7 +1,7 @@
 //! Merge rule documents from more than one source.
 //!
 //! The current default is a single hosts document — the Watt Toolkit snapshot in
-//! `rules/watt.txt` (100 rules, 82 dial names) — so this function is not on the
+//! `rules/watt.txt` — so this function is not on the
 //! daemon's default path. It remains because `--hosts-url` is repeatable and the
 //! app can combine a hosts source with its built-in JSON; an operator may name
 //! several documents and expects them unioned per domain.
