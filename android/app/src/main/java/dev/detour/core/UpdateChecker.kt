@@ -242,26 +242,57 @@ object UpdateChecker {
             }
 
             val target = urlForChannel(trimmed, channel)
-            val connection = (URL(target).openConnection() as HttpURLConnection).apply {
-                connectTimeout = CONNECT_TIMEOUT_MS
-                readTimeout = READ_TIMEOUT_MS
-                instanceFollowRedirects = true
-            }
-            try {
-                // Same trap as RulesRepository.fetchText: a 404 here is an HTML
-                // error page. Without the status check it fails to parse as a
-                // manifest and could be read as "nothing newer", i.e. a
-                // confident "up to date" for a URL that was simply wrong.
-                val code = connection.responseCode
-                if (code != HttpURLConnection.HTTP_OK) {
-                    return Result.Failed("HTTP $code")
+            var current = URL(target)
+            val visited = mutableSetOf<String>()
+            var redirects = 0
+            while (true) {
+                if (!visited.add(current.toExternalForm())) {
+                    return Result.Failed(context.getString(R.string.err_update_redirect_loop))
                 }
-
-                val body = readCapped(connection) ?: return Result.Failed(context.getString(R.string.err_update_too_large))
-                parse(context, body, currentVersionCode, currentVersionName, channel)
-            } finally {
-                connection.disconnect()
+                val connection = (current.openConnection() as HttpURLConnection).apply {
+                    connectTimeout = CONNECT_TIMEOUT_MS
+                    readTimeout = READ_TIMEOUT_MS
+                    // Redirects are followed by this loop one hop at a time, so
+                    // every target is checked before any request is sent to it.
+                    instanceFollowRedirects = false
+                }
+                val code = try {
+                    connection.responseCode
+                } catch (err: Throwable) {
+                    connection.disconnect()
+                    throw err
+                }
+                if (code in 300..399 && code != HttpURLConnection.HTTP_NOT_MODIFIED) {
+                    val location = connection.getHeaderField("Location")
+                    connection.disconnect()
+                    if (redirects >= UpdateRedirectPolicy.MAX_REDIRECTS) {
+                        return Result.Failed(context.getString(R.string.err_update_too_many_redirects))
+                    }
+                    redirects++
+                    current = URL(UpdateRedirectPolicy.next(current.toExternalForm(), location))
+                    continue
+                }
+                try {
+                    // Same trap as RulesRepository.fetchText: a 404 here is an HTML
+                    // error page. Without the status check it fails to parse as a
+                    // manifest and could be read as "nothing newer", i.e. a
+                    // confident "up to date" for a URL that was simply wrong.
+                    if (code != HttpURLConnection.HTTP_OK) {
+                        return Result.Failed("HTTP $code")
+                    }
+                    val body = readCapped(connection) ?: return Result.Failed(context.getString(R.string.err_update_too_large))
+                    return parse(context, body, currentVersionCode, currentVersionName, channel)
+                } finally {
+                    connection.disconnect()
+                }
             }
+        } catch (err: UpdateRedirectPolicy.Rejected) {
+            val message = when (err.kind) {
+                UpdateRedirectPolicy.Rejected.Kind.INSECURE -> R.string.err_update_redirect_insecure
+                UpdateRedirectPolicy.Rejected.Kind.CREDENTIALS -> R.string.err_update_redirect_credentials
+                UpdateRedirectPolicy.Rejected.Kind.MISSING_LOCATION -> R.string.err_update_redirect_missing
+            }
+            Result.Failed(context.getString(message))
         } catch (err: Throwable) {
             Result.Failed(err.message ?: err.javaClass.simpleName)
         }

@@ -801,6 +801,11 @@
     <string name="err_update_missing_fields">缺少 versionCode 或 url</string>
     <string name="err_update_version_fallback">版本 %1$d</string>
     <string name="err_update_version_unparsable">版本号无法解析：%1$s</string>
+    <string name="err_update_redirect_insecure">更新地址重定向到了不安全的非 HTTPS 连接</string>
+    <string name="err_update_redirect_credentials">更新地址重定向包含不允许的凭据</string>
+    <string name="err_update_redirect_missing">更新服务器返回了缺少目标地址的重定向</string>
+    <string name="err_update_redirect_loop">更新地址发生重定向循环</string>
+    <string name="err_update_too_many_redirects">更新地址重定向次数过多</string>
     <!-- Root mode's permission request. The picker's row is always drawn now and
          asking is what tapping it does, so a refusal needs its own answer rather
          than a row that silently does nothing. -->

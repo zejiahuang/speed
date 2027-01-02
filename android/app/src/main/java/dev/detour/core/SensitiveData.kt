@@ -60,7 +60,7 @@ object SensitiveClipboard {
             val extras = PersistableBundle().apply {
                 putBoolean(ClipDescription.EXTRA_IS_SENSITIVE, true)
             }
-            data.clipDescription.extras = extras
+            data.description.extras = extras
         }
         return data
     }
