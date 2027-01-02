@@ -247,7 +247,10 @@ impl EgressPool {
         let preferences = preferences
             .iter()
             .take(MAX_EGRESS_PREFERENCES)
-            .filter(|preference| preference.exit < exit_count && !preference.domains.is_empty())
+            .filter(|preference| {
+                preference.exit < exit_count
+                    && (!preference.domains.is_empty() || !preference.networks.is_empty())
+            })
             .cloned()
             .collect();
         Self {
