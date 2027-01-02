@@ -444,6 +444,16 @@ data class ExitEvent(
 
 /** Mirrors the bounded ring in watt-stack's flight recorder. */
 const val MAX_FLIGHT_RECORDS = 64
+const val MAX_FLIGHT_EVENTS = 32
+
+/** One observed, payload-free transition on a connection's relative timeline. */
+data class FlightEvent(
+    val atMs: Long,
+    val stage: String,
+    val detail: String,
+    val address: String?,
+    val exitLabel: String?,
+)
 
 /** Final measured shape of one relayed TCP connection; never payload data. */
 data class ConnectionFlight(
@@ -462,7 +472,28 @@ data class ConnectionFlight(
     val bytesUp: Long,
     val bytesDown: Long,
     val outcome: String,
+    val events: List<FlightEvent> = emptyList(),
+    val eventsTruncated: Boolean = false,
 )
+
+private fun parseFlightEvents(row: JSONObject): List<FlightEvent> {
+    val raw = row.optJSONArray("events") ?: return emptyList()
+    return (0 until minOf(raw.length(), MAX_FLIGHT_EVENTS)).mapNotNull { index ->
+        raw.optJSONObject(index)?.let { event ->
+            FlightEvent(
+                atMs = event.optLong("at_ms"),
+                stage = event.optString("stage"),
+                detail = event.optString("detail"),
+                address = event.optStringOrNull("address"),
+                exitLabel = event.optStringOrNull("exit_label"),
+            )
+        }
+    }
+}
+
+private fun flightEventsWereTruncated(row: JSONObject): Boolean =
+    row.optBoolean("events_truncated") ||
+        (row.optJSONArray("events")?.length() ?: 0) > MAX_FLIGHT_EVENTS
 
 data class IpStats(
         val addresses: List<AddressStat>,
@@ -658,6 +689,8 @@ data class IpStats(
                         bytesUp = row.optLong("bytes_up"),
                         bytesDown = row.optLong("bytes_down"),
                         outcome = row.optString("outcome"),
+                        events = parseFlightEvents(row),
+                        eventsTruncated = flightEventsWereTruncated(row),
                     )
                 }
             },

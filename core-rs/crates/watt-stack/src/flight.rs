@@ -9,6 +9,21 @@ use std::collections::VecDeque;
 use std::net::{IpAddr, SocketAddr};
 
 pub const MAX_FLIGHT_RECORDS: usize = 64;
+/// Hard per-connection event budget. A large race or a proxy retry loop must
+/// not be able to turn one diagnostic record into unbounded memory.
+pub const MAX_FLIGHT_EVENTS: usize = 32;
+
+/// One observed transition in a connection's life. `at_ms` is measured from
+/// the client flow being accepted, so the final record is a relative timeline.
+/// Detail codes are stable, credential-free machine labels localized by the UI.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FlightEvent {
+    pub at_ms: u64,
+    pub stage: &'static str,
+    pub detail: &'static str,
+    pub address: Option<IpAddr>,
+    pub exit_label: Option<&'static str>,
+}
 
 /// The final, measured shape of one relayed TCP connection.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -31,6 +46,10 @@ pub struct FlightRecord {
     pub bytes_down: u64,
     /// Stable machine-readable outcome; the UI supplies the localized wording.
     pub outcome: &'static str,
+    /// Chronological stage transitions, oldest first, capped at MAX_FLIGHT_EVENTS.
+    pub events: Vec<FlightEvent>,
+    /// True when an optional transition was dropped because the budget was full.
+    pub events_truncated: bool,
 }
 
 #[derive(Debug, Default)]
@@ -86,6 +105,8 @@ mod tests {
             bytes_up: 0,
             bytes_down: 0,
             outcome: "connect_failed",
+            events: Vec::new(),
+            events_truncated: false,
         }
     }
 

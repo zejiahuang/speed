@@ -40,7 +40,7 @@ use crate::config::{StackConfig, Stats};
 use crate::discovery::{ttl_duration, Discovery, DiscoveryEvent};
 use crate::egress::{EgressPool, EXIT_COOLDOWN};
 use crate::flow::FlowKey;
-use crate::flight::{FlightRecord, FlightRecorder};
+use crate::flight::{FlightEvent, FlightRecord, FlightRecorder, MAX_FLIGHT_EVENTS};
 use crate::healing::{
     AdmissionReason, AttemptResult, CandidatePool, DomainSnapshot, FailureKind, HealingConfig,
     LookupGrant,
@@ -389,6 +389,36 @@ struct TcpFlow {
     sent_any: bool,
     opened_at: Instant,
     last_activity: Instant,
+    /// Bounded, payload-free stage transitions frozen into the final flight record.
+    flight_events: Vec<FlightEvent>,
+    flight_events_truncated: bool,
+}
+
+/// Append one relative-time transition to a bounded event buffer.
+fn push_flight_event(
+    events: &mut Vec<FlightEvent>,
+    truncated: &mut bool,
+    opened_at: Instant,
+    now: Instant,
+    stage: &'static str,
+    detail: &'static str,
+    address: Option<IpAddr>,
+    exit_label: Option<&'static str>,
+) {
+    if events.len() >= MAX_FLIGHT_EVENTS {
+        *truncated = true;
+        return;
+    }
+    events.push(FlightEvent {
+        at_ms: now
+            .saturating_duration_since(opened_at)
+            .as_millis()
+            .min(u64::MAX as u128) as u64,
+        stage,
+        detail,
+        address,
+        exit_label,
+    });
 }
 
 /// A short, log-safe name for why an upstream socket failed.
@@ -542,7 +572,30 @@ impl TcpFlow {
             sent_any: false,
             opened_at: now,
             last_activity: now,
+            flight_events: Vec::new(),
+            flight_events_truncated: false,
         }
+    }
+
+    /// Append a timeline transition within this connection's hard event budget.
+    fn note_flight(
+        &mut self,
+        now: Instant,
+        stage: &'static str,
+        detail: &'static str,
+        address: Option<IpAddr>,
+        exit_label: Option<&'static str>,
+    ) {
+        push_flight_event(
+            &mut self.flight_events,
+            &mut self.flight_events_truncated,
+            self.opened_at,
+            now,
+            stage,
+            detail,
+            address,
+            exit_label,
+        );
     }
 
     /// The name this flow was dialled for, for a log line.
@@ -620,6 +673,9 @@ impl TcpFlow {
             return;
         }
         self.cut_reported = true;
+        let detail = upstream_error_label(err);
+        let address = self.winner_target().map(|target| target.ip());
+        self.note_flight(now, "cut", detail, address, None);
         let (level, line) = describe_upstream_cut(self, stage, err, now);
         if level == log::Level::Warn {
             log::warn!("{line}");
@@ -1421,6 +1477,8 @@ impl TcpRelay {
             let mut flow =
                 TcpFlow::new(flow_key, candidates, decision.is_steered(), decision.reason(), now);
             flow.rule_key = decision.plan.entry_key;
+            let opened_reason = flow.reason;
+            flow.note_flight(now, "opened", opened_reason, Some(requested.ip()), None);
 
             // A flow the planner could not name is the one worth watching: the
             // client's own handshake is the remaining chance to learn the domain,
@@ -1432,6 +1490,7 @@ impl TcpRelay {
 
             if let Some(name) = &host {
                 flow.host = Some(name.clone());
+                flow.note_flight(now, "name", "observed", None, None);
                 let admission = if decision.is_steered() {
                     AdmissionReason::RuleOwned
                 } else {
@@ -1442,6 +1501,7 @@ impl TcpRelay {
                 flow.order_by_health(&health_order);
             if !self.certificate_check {
                 // Off: the flow dials exactly as it did before this existed.
+                flow.note_flight(now, "certificate", "disabled", None, None);
                 flow.flight_id = self.next_flight_id;
                 self.next_flight_id = self.next_flight_id.wrapping_add(1).max(1);
                 self.flows.insert(handle, flow);
@@ -1452,6 +1512,30 @@ impl TcpRelay {
                 // Not a removal — a cached guess that deletes a candidate can
                 // delete the only reachable address for the whole domain.
                 flow.order_by_verdicts(name, &self.verdicts);
+                let known_verdicts: Vec<(IpAddr, Option<bool>)> = flow
+                    .candidates
+                    .iter()
+                    .map(|candidate| (candidate.ip(), self.verdicts.get_target(name, *candidate)))
+                    .collect();
+                for (address, verdict) in known_verdicts {
+                    match verdict {
+                        Some(true) => flow.note_flight(
+                            now,
+                            "certificate",
+                            "accepted",
+                            Some(address),
+                            None,
+                        ),
+                        Some(false) => flow.note_flight(
+                            now,
+                            "certificate",
+                            "rejected",
+                            Some(address),
+                            None,
+                        ),
+                        None => {}
+                    }
+                }
 
                 // Then step over the head rather than dial it.
                 //
@@ -1476,7 +1560,10 @@ impl TcpRelay {
                 // address wins" into "the right one wins".
                 if self.verdicts.any_pending_targets(name, &targets) {
                     flow.verify_by = Some(now + verify::WAIT);
+                    flow.note_flight(now, "certificate", "pending", None, None);
                 }
+            } else {
+                flow.note_flight(now, "name", "blind", None, None);
             }
 
         flow.flight_id = self.next_flight_id;
@@ -1582,6 +1669,8 @@ impl TcpRelay {
         if exhausted {
             let flow = self.flows.get_mut(&handle).expect("checked above");
             log::warn!("watt: flow {} exhausted its candidates", flow.key.dst);
+            let last = flow.candidates.last().map(|candidate| candidate.ip());
+            flow.note_flight(now, "failed", "candidates_exhausted", last, None);
             flow.failed = true;
             let socket = self.sockets.get_mut::<tcp::Socket>(handle);
             socket.abort();
@@ -1751,6 +1840,9 @@ impl TcpRelay {
         let mut removed: Vec<Upstream> = Vec::new();
         let mut failed_exits: Vec<(usize, &'static str)> = Vec::new();
         let mut retry_from: Option<usize> = None;
+        let opened_at = flow.opened_at;
+        let mut retired_events: Vec<FlightEvent> = Vec::new();
+        let mut retired_events_truncated = false;
         for (index, mut up) in flow.upstreams.drain(..).enumerate() {
             let why = failures
                 .iter()
@@ -1763,6 +1855,17 @@ impl TcpRelay {
             // Marked before it leaves the window so nothing downstream can
             // mistake a dial that was given up on for one still in flight.
             up.failed = true;
+            let flight_exit = up.exit.and_then(|index| self.egress.label(index));
+            push_flight_event(
+                &mut retired_events,
+                &mut retired_events_truncated,
+                opened_at,
+                now,
+                "dial_failed",
+                why,
+                Some(up.target.ip()),
+                flight_exit,
+            );
             log::warn!(
                 "watt: flow {} ({}) upstream to {} died (candidate {}/{}, {why})",
                 dst,
@@ -1809,6 +1912,16 @@ impl TcpRelay {
                 flow.failed_exits |= 1u32 << exit;
             }
             removed.push(up);
+        }
+        for event in retired_events {
+            if flow.flight_events.len() >= MAX_FLIGHT_EVENTS {
+                flow.flight_events_truncated = true;
+                break;
+            }
+            flow.flight_events.push(event);
+        }
+        if retired_events_truncated {
+            flow.flight_events_truncated = true;
         }
         if let Some(earliest) = retry_from {
             flow.next_candidate = flow.next_candidate.min(earliest);
@@ -1867,6 +1980,7 @@ impl TcpRelay {
         let exit_label = winner_exit
             .and_then(|index| self.egress.label(index))
             .unwrap_or("proxy");
+        let flight_exit_label = winner_exit.and_then(|index| self.egress.label(index));
         if let Some(index) = winner_exit {
             if self.egress.record_success(index, now) {
                 log::info!(
@@ -1927,6 +2041,13 @@ impl TcpRelay {
         }
         flow.upstreams = kept;
         flow.winner = Some(0);
+        flow.note_flight(
+            now,
+            "race_won",
+            if carried_by_proxy { "proxied" } else { "direct" },
+            Some(winner_target.ip()),
+            flight_exit_label,
+        );
         for up in removed {
             self.unlink_upstream(&up);
         }
@@ -2051,6 +2172,13 @@ impl TcpRelay {
                         flow.key.dst,
                         target.ip()
                     );
+                    flow.note_flight(
+                        now,
+                        "route_failed",
+                        "all_exits_unavailable",
+                        Some(target.ip()),
+                        None,
+                    );
                     flow.failed = true;
                     let socket = self.sockets.get_mut::<tcp::Socket>(handle);
                     socket.abort();
@@ -2062,6 +2190,7 @@ impl TcpRelay {
             None
         };
         let proxy = exit.and_then(|index| self.egress.config(index));
+        let exit_label = exit.and_then(|index| self.egress.label(index));
         // The handshake names the destination; the socket goes to the proxy.
         // Built before the flow is borrowed so it owns everything it needs and
         // the flow map is free to be borrowed mutably a moment later.
@@ -2112,6 +2241,13 @@ impl TcpRelay {
                     let flow = self.flows.get_mut(&handle).expect("checked above");
                     flow.next_candidate = candidate_index + 1;
                     flow.last_launch = Some(now);
+                    flow.note_flight(
+                        now,
+                        "dial",
+                        if exit.is_some() { "proxied" } else { "direct" },
+                        Some(target.ip()),
+                        exit_label,
+                    );
                 }
                 self.insert_upstream(handle, up);
             }
@@ -2119,6 +2255,13 @@ impl TcpRelay {
                 // The socket never made it into the window, so dropping it here
                 // closes its descriptor; there is nothing to unregister.
                 let flow = self.flows.get_mut(&handle).expect("checked above");
+                flow.note_flight(
+                    now,
+                    "dial_failed",
+                    "local_start",
+                    Some(target.ip()),
+                    exit_label,
+                );
                 let mut exit_opened = false;
                 if let Some(index) = exit {
                     log::warn!(
@@ -2225,6 +2368,8 @@ impl TcpRelay {
             }
             if !flow.sent_any {
                 flow.sent_any = true;
+                let address = flow.winner_target().map(|target| target.ip());
+                flow.note_flight(now, "request", "first_client_bytes", address, None);
                 log::info!(
                     "watt: flow {} first client bytes: {} (racing: {})",
                     flow.key.dst,
@@ -2311,6 +2456,17 @@ impl TcpRelay {
                     // First byte back. Says the upstream path is genuinely
                     // carrying data, which is what separates "the server never
                     // answered" from "the answer never reached the client".
+                    let first_address = flow.upstreams[winner].target.ip();
+                    let first_exit = flow.upstreams[winner]
+                        .exit
+                        .and_then(|index| self.egress.label(index));
+                    flow.note_flight(
+                        now,
+                        "response",
+                        "first_upstream_bytes",
+                        Some(first_address),
+                        first_exit,
+                    );
                     log::info!(
                         "watt: flow {} first upstream bytes: {} (client socket {:?})",
                         flow.key.dst,
@@ -2396,6 +2552,11 @@ impl TcpRelay {
                         // indistinguishable from one where the server never
                         // answered at all.
                         flow.delivered_any = true;
+                        let address = flow
+                            .winner
+                            .and_then(|index| flow.upstreams.get(index))
+                            .map(|upstream| upstream.target.ip());
+                        flow.note_flight(now, "response", "first_client_delivery", address, None);
                         log::info!(
                             "watt: flow {} delivered {} bytes to the client",
                             flow.key.dst,
@@ -2475,6 +2636,7 @@ impl TcpRelay {
             // comparable across two names, and for a client that resolves
             // elsewhere this is the only place the name can come from.
             flow.host = Some(name.clone());
+            flow.note_flight(now, "name", "sni", None, None);
             // This name came from the user's own handshake, so it qualifies for
             // the same bounded encrypted discovery as a planner-observed name,
             // even if the handshake arrived too late to re-plan this flow.
@@ -2661,7 +2823,7 @@ impl TcpRelay {
         }
 
         for handle in finished {
-            if let Some(flow) = self.flows.remove(&handle) {
+            if let Some(mut flow) = self.flows.remove(&handle) {
                 // Every socket in the window is unregistered before it is
                 // dropped, so a descriptor can never outlive the flow that owns
                 // it — the leak that racing would otherwise make possible, since
@@ -2707,6 +2869,14 @@ impl TcpRelay {
                         }
                     }
                 };
+                let exit_label = winner_exit.and_then(|index| self.egress.label(index));
+                flow.note_flight(
+                    now,
+                    "closed",
+                    outcome,
+                    winner.map(|target| target.ip()),
+                    exit_label,
+                );
                 self.flight.push(FlightRecord {
                     id: flow.flight_id,
                     opened_ms: flow
@@ -2726,10 +2896,12 @@ impl TcpRelay {
                     candidates: flow.candidates.len(),
                     winner,
                     exit_index: winner_exit,
-                    exit_label: winner_exit.and_then(|index| self.egress.label(index)),
+                    exit_label,
                     bytes_up: flow.bytes_to_upstream,
                     bytes_down: flow.bytes_from_upstream,
                     outcome,
+                    events: flow.flight_events,
+                    events_truncated: flow.flight_events_truncated,
                 });
             }
             self.sockets.remove(handle);
@@ -2815,6 +2987,30 @@ mod tests {
     use std::net::TcpListener;
     use std::sync::{Arc, Mutex};
     use watt_rules::{RuleSet, RuleSource};
+
+    #[test]
+    fn flight_timeline_keeps_relative_time_and_enforces_the_event_budget() {
+        let opened = Instant::now();
+        let mut events = Vec::new();
+        let mut truncated = false;
+        for index in 0..(MAX_FLIGHT_EVENTS + 5) {
+            push_flight_event(
+                &mut events,
+                &mut truncated,
+                opened,
+                opened + Duration::from_millis(index as u64),
+                "dial",
+                "proxied",
+                Some(IpAddr::V4(Ipv4Addr::LOCALHOST)),
+                Some("proxy-a"),
+            );
+        }
+        assert_eq!(events.len(), MAX_FLIGHT_EVENTS);
+        assert!(truncated);
+        assert_eq!(events[0].at_ms, 0);
+        assert_eq!(events[MAX_FLIGHT_EVENTS - 1].at_ms, (MAX_FLIGHT_EVENTS - 1) as u64);
+        assert_eq!(events[0].exit_label, Some("proxy-a"));
+    }
 
     /// Drive a full TCP handshake and payload exchange through the relay.
     ///

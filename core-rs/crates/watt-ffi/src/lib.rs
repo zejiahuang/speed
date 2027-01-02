@@ -1195,6 +1195,25 @@ pub(crate) fn ip_stats_json(engine: &WattEngine) -> String {
         json.push_str(&flight.bytes_down.to_string());
         json.push_str(",\"outcome\":");
         push_json_string(&mut json, flight.outcome);
+        json.push_str(",\"events\":[");
+        for (index, event) in flight.events.iter().enumerate() {
+            if index > 0 {
+                json.push(',');
+            }
+            json.push_str("{\"at_ms\":");
+            json.push_str(&event.at_ms.to_string());
+            json.push_str(",\"stage\":");
+            push_json_string(&mut json, event.stage);
+            json.push_str(",\"detail\":");
+            push_json_string(&mut json, event.detail);
+            json.push_str(",\"address\":");
+            push_optional_string(&mut json, event.address.map(|a| a.to_string()).as_deref());
+            json.push_str(",\"exit_label\":");
+            push_optional_string(&mut json, event.exit_label);
+            json.push('}');
+        }
+        json.push_str("],\"events_truncated\":");
+        json.push_str(if flight.events_truncated { "true" } else { "false" });
         json.push('}');
     }
     json.push_str("],\"connections_dropped\":");
