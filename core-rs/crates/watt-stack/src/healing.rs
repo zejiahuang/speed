@@ -1325,7 +1325,8 @@ mod tests {
         assert_eq!(health.last_verified_at_ms, Some(new_now - 5_080));
         assert_eq!(health.last_failure_at_ms, Some(new_now - 5_068));
         assert_eq!(health.origins.len(), 2);
-        assert_eq!(health.origins[0].expires_at_ms, new_now + 594_990);
+        assert_eq!(health.origins[0].expires_at_ms, new_now + 594_900);
+        assert_eq!(health.origins[1].expires_at_ms, new_now + 594_910);
         assert!(restored.claim_probes(new_now, 1).is_empty(), "still cooling down");
 
         // The cooldown ends during an outage while the resolver TTL is still valid.
