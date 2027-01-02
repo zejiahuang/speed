@@ -6,7 +6,7 @@
 //! with traffic or displace forwarding memory.
 
 use std::collections::VecDeque;
-use std::net::SocketAddr;
+use std::net::{IpAddr, SocketAddr};
 
 pub const MAX_FLIGHT_RECORDS: usize = 64;
 
@@ -23,7 +23,8 @@ pub struct FlightRecord {
     pub reason: &'static str,
     pub steered: bool,
     pub candidates: usize,
-    pub winner: Option<SocketAddr>,
+    /// Winning address selected by the per-flow race, before port selection.
+    pub winner: Option<IpAddr>,
     pub exit_index: Option<usize>,
     pub exit_label: Option<&'static str>,
     pub bytes_up: u64,
@@ -64,7 +65,7 @@ impl FlightRecorder {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::net::{IpAddr, Ipv4Addr};
+    use std::net::Ipv4Addr;
 
     fn record(id: u64) -> FlightRecord {
         let address = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 443);
