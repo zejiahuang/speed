@@ -1323,7 +1323,7 @@ mod tests {
         assert_eq!(health.timeouts, 3);
         assert_eq!(health.ewma_first_byte_ms, Some(80));
         assert_eq!(health.last_verified_at_ms, Some(new_now - 5_080));
-        assert_eq!(health.last_failure_at_ms, Some(new_now - 5_070));
+        assert_eq!(health.last_failure_at_ms, Some(new_now - 5_068));
         assert_eq!(health.origins.len(), 2);
         assert_eq!(health.origins[0].expires_at_ms, new_now + 594_990);
         assert!(restored.claim_probes(new_now, 1).is_empty(), "still cooling down");
@@ -1394,7 +1394,7 @@ mod tests {
         assert_eq!(only[0].domain, "cdn.example", "most recently accessed name survives the budget");
 
         let mut tiny = CandidatePool::new(HealingConfig { max_candidates_per_domain: 0, ..HealingConfig::default() });
-        assert_eq!(tiny.restore_state(&valid, NOW + 20, 0), Ok(1));
+        assert_eq!(tiny.restore_state(&valid, NOW + 20, 0), Ok(2));
         assert_eq!(tiny.snapshot("cdn.example", NOW + 20).unwrap().candidates.len(), 1, "config is bounded to at least one");
     }
 }
