@@ -86,6 +86,7 @@
 
 pub mod config;
 pub mod dns;
+pub mod discovery;
 pub mod doh;
 pub mod engine;
 pub mod flow;
@@ -101,6 +102,7 @@ pub mod upstream_proxy;
 pub mod verify;
 
 pub use config::{DestinationOverride, StackConfig, Stats};
+pub use discovery::{DiscoveredAddress, Discovery, DiscoveryEvent};
 pub use doh::{DohCounters, DohEndpoint, DohResolver};
 pub use engine::{open_tun_unprotected, Engine, FlowSnapshot};
 pub use flow::{FlowKey, ObservationCache};

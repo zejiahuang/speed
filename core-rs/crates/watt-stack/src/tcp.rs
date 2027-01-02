@@ -37,9 +37,11 @@ use smoltcp::wire::{HardwareAddress, IpAddress, IpCidr, IpListenEndpoint};
 use watt_rules::{Family, Outcome};
 
 use crate::config::{StackConfig, Stats};
+use crate::discovery::{ttl_duration, Discovery, DiscoveryEvent};
 use crate::flow::FlowKey;
 use crate::healing::{
     AdmissionReason, AttemptResult, CandidatePool, DomainSnapshot, FailureKind, HealingConfig,
+    LookupGrant,
 };
 use crate::packet::{self, PROTO_TCP};
 use crate::planner::Planner;
@@ -53,6 +55,23 @@ use crate::verify::{self, Verdicts};
 /// Each new flow refreshes it; a name that stops resolving drops out on its own.
 const ROUTING_ORIGIN: &str = "routing";
 const ROUTING_ORIGIN_TTL: Duration = Duration::from_secs(300);
+
+/// Start encrypted candidate discovery only when the health pool grants a
+/// lookup lease. The lease is released when the job finishes or times out; if
+/// no transport could even be queued it is released immediately.
+fn request_discovery(
+    healing: &mut CandidatePool,
+    discovery: &mut Discovery,
+    name: &str,
+    now_ms: u64,
+) {
+    if matches!(healing.begin_lookup(name, now_ms), LookupGrant::Granted) {
+        let timeout_ms = healing.config().lookup_lease_ms;
+        if !discovery.start(name, now_ms, timeout_ms) {
+            healing.finish_lookup(name, now_ms);
+        }
+    }
+}
 
 /// Bytes moved in one relay step per direction.
 const RELAY_CHUNK: usize = 16 * 1024;
@@ -818,6 +837,10 @@ pub struct TcpRelay {
     /// Per-domain address health measured from real dials. This is an ordering
     /// hint only and is never consulted to decide that a flow has no route.
     healing: CandidatePool,
+    /// Encrypted candidate lookups for names the pool has already admitted.
+    /// Transport work runs off-thread; answers enter the same health pool as
+    /// routing hints and measured dials, tagged with their provider and TTL.
+    discovery: Discovery,
 }
 
 impl std::fmt::Debug for TcpRelay {
@@ -898,6 +921,7 @@ impl TcpRelay {
             certificate_check,
             upstream_proxy,
             healing: CandidatePool::new(HealingConfig::default()),
+            discovery: Discovery::new(),
         }
     }
 
@@ -922,6 +946,37 @@ impl TcpRelay {
         self.healing.admit(name, reason, now_ms);
         for target in candidates {
             self.healing.observe(name, *target, ROUTING_ORIGIN, ROUTING_ORIGIN_TTL, now_ms);
+        }
+        request_discovery(&mut self.healing, &mut self.discovery, name, now_ms);
+    }
+
+    /// Fold encrypted-resolver answers into the same bounded health pool used
+    /// by real dials. Provider failures are observable at debug level but never
+    /// prevent the existing route hints from being dialled.
+    fn poll_discovery(&mut self, now: Instant) {
+        let now_ms = self.monotonic_ms(now);
+        for event in self.discovery.poll(now_ms) {
+            match event {
+                DiscoveryEvent::Answer { domain, source, outcome } => match outcome {
+                    Ok(addresses) => {
+                        for found in addresses {
+                            self.healing.observe(
+                                &domain,
+                                found.addr,
+                                source,
+                                ttl_duration(found.ttl_secs),
+                                now_ms,
+                            );
+                        }
+                    }
+                    Err(reason) => {
+                        log::debug!("watt: {source} discovery for {domain} failed: {reason}");
+                    }
+                },
+                DiscoveryEvent::Finished { domain } => {
+                    self.healing.finish_lookup(&domain, now_ms);
+                }
+            }
         }
     }
 
@@ -1172,6 +1227,7 @@ impl TcpRelay {
         out.append(&mut self.device.tx);
 
         self.promote_accepted(now, planner, stats);
+        self.poll_discovery(now);
         self.relay(now, planner, protector, stats);
 
         // Pass two: the bytes just queued into the stack's send buffers need a
@@ -2268,6 +2324,16 @@ impl TcpRelay {
             // comparable across two names, and for a client that resolves
             // elsewhere this is the only place the name can come from.
             flow.host = Some(name.clone());
+            // This name came from the user's own handshake, so it qualifies for
+            // the same bounded encrypted discovery as a planner-observed name,
+            // even if the handshake arrived too late to re-plan this flow.
+            self.healing.admit(&name, AdmissionReason::UserVisited, healing_now);
+            request_discovery(
+                &mut self.healing,
+                &mut self.discovery,
+                &name,
+                healing_now,
+            );
 
             if flow.bytes_to_upstream > 0 {
                 // Too late to move it, and normal rather than exceptional: a
