@@ -723,6 +723,17 @@ impl CandidatePool {
             candidates,
         })
     }
+
+    /// Stable, name-sorted view of every admitted domain. Used only by the
+    /// diagnostics export; the relay itself always asks for one host at a time.
+    pub fn snapshots(&self, now_ms: u64) -> Vec<DomainSnapshot> {
+        let mut names: Vec<&String> = self.domains.keys().collect();
+        names.sort();
+        names
+            .into_iter()
+            .filter_map(|name| self.snapshot(name, now_ms))
+            .collect()
+    }
 }
 
 /// Ranking tier: healthy, unverified, suspect, recovery-due. Lower is better.

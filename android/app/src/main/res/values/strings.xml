@@ -444,6 +444,26 @@
     <string name="rules_verdict_failed">曾失败</string>
     <string name="rules_verdict_unprobed">未探测</string>
     <string name="rules_verdict_rtt">%1$d ms</string>
+    <string name="rules_healing_origins">来源：%1$s</string>
+    <string name="rules_healing_origin_item">%1$s（TTL %2$ds）</string>
+    <string name="rules_healing_stats">实测：%1$d 次成功 / %2$d 次失败 · 超时 %3$d 次</string>
+    <string name="rules_healing_rate">成功率 %1$d%%</string>
+    <string name="rules_healing_latency">首字节均值 %1$d ms · 最近 %2$d ms</string>
+    <string name="rules_healing_last_ok">上次首字节验证：%1$s</string>
+    <string name="rules_healing_never_ok">尚无成功的首字节验证</string>
+    <string name="rules_healing_why_selected">当前优先（第 %1$d 位）</string>
+    <string name="rules_healing_why_lower">未选中：前面还有 %1$d 个优先候选</string>
+    <string name="rules_healing_why_cooling">暂避：冷却 %1$s 后低优先级复验</string>
+    <string name="rules_healing_why_stale">未选中：地址来源已过期</string>
+    <string name="rules_healing_why_probe">正在低优先级复验</string>
+    <string name="rules_healing_state_healthy">健康</string>
+    <string name="rules_healing_state_unverified">未验证</string>
+    <string name="rules_healing_state_suspect">可疑</string>
+    <string name="rules_healing_state_quarantined">已隔离</string>
+    <string name="rules_healing_state_recovery_due">等待复验</string>
+    <string name="rules_healing_state_stale">来源过期</string>
+    <string name="rules_healing_state_probing">复验中</string>
+    <string name="rules_healing_state">状态：%1$s</string>
     <!-- Only shown when at least one address is known-bad, so a healthy domain
          stays uncluttered. Both numbers are counts of addresses. -->
     <string name="rules_verdict_domain_bad">%1$d/%2$d 个地址不可用</string>

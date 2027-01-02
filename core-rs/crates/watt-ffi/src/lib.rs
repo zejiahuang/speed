@@ -963,8 +963,173 @@ pub(crate) fn ip_stats_json(engine: &WattEngine) -> String {
         json.push_str(&age.as_millis().to_string());
         json.push('}');
     }
-    json.push_str("]}");
+    json.push_str("],\"healing\":{\"now_ms\":");
+    json.push_str(&engine.engine.healing_now_ms().to_string());
+    json.push_str(",\"domains\":[");
+    for (domain_index, domain) in engine.engine.healing_snapshots().into_iter().enumerate() {
+        if domain_index > 0 {
+            json.push(',');
+        }
+        json.push_str("{\"domain\":");
+        push_json_string(&mut json, &domain.domain);
+        json.push_str(",\"admission\":");
+        push_json_string(&mut json, healing_admission_label(domain.admission));
+        json.push_str(",\"admitted_at_ms\":");
+        json.push_str(&domain.admitted_at_ms.to_string());
+        json.push_str(",\"last_access_ms\":");
+        json.push_str(&domain.last_access_ms.to_string());
+        json.push_str(",\"selected\":");
+        push_optional_string(&mut json, domain.selected.map(|addr| addr.to_string()).as_deref());
+        json.push_str(",\"earliest_retry_at_ms\":");
+        push_optional_u64(&mut json, domain.earliest_retry_at_ms);
+        json.push_str(",\"lookup_in_flight\":");
+        json.push_str(if domain.lookup_in_flight { "true" } else { "false" });
+        json.push_str(",\"candidates\":[");
+        for (candidate_index, candidate) in domain.candidates.into_iter().enumerate() {
+            if candidate_index > 0 {
+                json.push(',');
+            }
+            json.push_str("{\"addr\":");
+            push_json_string(&mut json, &candidate.addr.to_string());
+            json.push_str(",\"state\":");
+            push_json_string(&mut json, healing_state_label(&candidate.state));
+            json.push_str(",\"selection\":");
+            push_json_string(&mut json, healing_selection_label(&candidate.selection));
+            json.push_str(",\"selected\":");
+            json.push_str(if candidate.selected { "true" } else { "false" });
+            json.push_str(",\"selection_rank\":");
+            push_optional_u64(
+                &mut json,
+                match candidate.selection {
+                    watt_stack::SelectionReason::Selected { rank } => Some(rank as u64),
+                    _ => None,
+                },
+            );
+            json.push_str(",\"selection_ahead\":");
+            push_optional_u64(
+                &mut json,
+                match candidate.selection {
+                    watt_stack::SelectionReason::LowerPriority { ahead } => Some(ahead as u64),
+                    _ => None,
+                },
+            );
+            json.push_str(",\"cooling_until_ms\":");
+            push_optional_u64(
+                &mut json,
+                match candidate.selection {
+                    watt_stack::SelectionReason::CoolingDown { until_ms } => Some(until_ms),
+                    _ => None,
+                },
+            );
+            json.push_str(",\"successes\":");
+            json.push_str(&candidate.successes.to_string());
+            json.push_str(",\"failures\":");
+            json.push_str(&candidate.failures.to_string());
+            json.push_str(",\"timeouts\":");
+            json.push_str(&candidate.timeouts.to_string());
+            json.push_str(",\"success_rate_ppm\":");
+            push_optional_u64(&mut json, candidate.success_rate_ppm.map(u64::from));
+            json.push_str(",\"ewma_first_byte_ms\":");
+            push_optional_u64(&mut json, candidate.ewma_first_byte_ms);
+            json.push_str(",\"last_first_byte_ms\":");
+            push_optional_u64(&mut json, candidate.last_first_byte_ms);
+            json.push_str(",\"last_verified_at_ms\":");
+            push_optional_u64(&mut json, candidate.last_verified_at_ms);
+            json.push_str(",\"last_failure_at_ms\":");
+            push_optional_u64(&mut json, candidate.last_failure_at_ms);
+            json.push_str(",\"last_failure\":");
+            push_optional_string(
+                &mut json,
+                candidate.last_failure.map(healing_failure_label),
+            );
+            json.push_str(",\"consecutive_failures\":");
+            json.push_str(&candidate.consecutive_failures.to_string());
+            json.push_str(",\"failure_counts\":[");
+            for (failure_index, failure) in candidate.failure_counts.into_iter().enumerate() {
+                if failure_index > 0 {
+                    json.push(',');
+                }
+                json.push_str("{\"kind\":");
+                push_json_string(&mut json, healing_failure_label(failure.kind));
+                json.push_str(",\"count\":");
+                json.push_str(&failure.count.to_string());
+                json.push('}');
+            }
+            json.push_str("],\"origins\":[");
+            for (origin_index, origin) in candidate.origins.into_iter().enumerate() {
+                if origin_index > 0 {
+                    json.push(',');
+                }
+                json.push_str("{\"source\":");
+                push_json_string(&mut json, &origin.source);
+                json.push_str(",\"ttl_ms\":");
+                json.push_str(&origin.ttl_ms.to_string());
+                json.push_str(",\"observed_at_ms\":");
+                json.push_str(&origin.observed_at_ms.to_string());
+                json.push_str(",\"expires_at_ms\":");
+                json.push_str(&origin.expires_at_ms.to_string());
+                json.push('}');
+            }
+            json.push_str("]}");
+        }
+        json.push_str("]}");
+    }
+    json.push_str("]}}");
     json
+}
+
+fn push_optional_u64(out: &mut String, value: Option<u64>) {
+    match value {
+        Some(number) => out.push_str(&number.to_string()),
+        None => out.push_str("null"),
+    }
+}
+
+fn push_optional_string(out: &mut String, value: Option<&str>) {
+    match value {
+        Some(text) => push_json_string(out, text),
+        None => out.push_str("null"),
+    }
+}
+
+fn healing_admission_label(reason: watt_stack::AdmissionReason) -> &'static str {
+    match reason {
+        watt_stack::AdmissionReason::RuleOwned => "rule_owned",
+        watt_stack::AdmissionReason::UserVisited => "user_visited",
+    }
+}
+
+fn healing_failure_label(kind: watt_stack::FailureKind) -> &'static str {
+    match kind {
+        watt_stack::FailureKind::Timeout => "timeout",
+        watt_stack::FailureKind::Certificate => "certificate",
+        watt_stack::FailureKind::Refused => "refused",
+        watt_stack::FailureKind::Unreachable => "unreachable",
+        watt_stack::FailureKind::Reset => "reset",
+        watt_stack::FailureKind::Other => "other",
+    }
+}
+
+fn healing_state_label(state: &watt_stack::CandidateState) -> &'static str {
+    match state {
+        watt_stack::CandidateState::Healthy => "healthy",
+        watt_stack::CandidateState::Unverified => "unverified",
+        watt_stack::CandidateState::Suspect { .. } => "suspect",
+        watt_stack::CandidateState::Quarantined { .. } => "quarantined",
+        watt_stack::CandidateState::RecoveryDue { .. } => "recovery_due",
+        watt_stack::CandidateState::Stale => "stale",
+        watt_stack::CandidateState::Probing => "probing",
+    }
+}
+
+fn healing_selection_label(reason: &watt_stack::SelectionReason) -> &'static str {
+    match reason {
+        watt_stack::SelectionReason::Selected { .. } => "selected",
+        watt_stack::SelectionReason::LowerPriority { .. } => "lower_priority",
+        watt_stack::SelectionReason::CoolingDown { .. } => "cooling_down",
+        watt_stack::SelectionReason::Stale => "stale",
+        watt_stack::SelectionReason::ProbeInFlight => "probe_in_flight",
+    }
 }
 
 /// Append `value` to `out` as a JSON string literal, escaped.

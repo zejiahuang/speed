@@ -205,6 +205,17 @@ impl<D: PacketDevice> Engine<D> {
         self.tcp.healing_domains()
     }
 
+    /// All admitted domains, for the read-only diagnostics export.
+    pub fn healing_snapshots(&self) -> Vec<crate::healing::DomainSnapshot> {
+        self.tcp.healing_snapshots(Instant::now())
+    }
+
+    /// Monotonic milliseconds used by the healing snapshots, so a reader can
+    /// compute ages without ever treating them as wall-clock timestamps.
+    pub fn healing_now_ms(&self) -> u64 {
+        self.tcp.healing_now_ms(Instant::now())
+    }
+
     /// Swap in a freshly downloaded rule set.
     ///
     /// Open flows are untouched: they already hold the addresses they were

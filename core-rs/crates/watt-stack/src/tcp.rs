@@ -935,6 +935,14 @@ impl TcpRelay {
         self.healing.len()
     }
 
+    pub(crate) fn healing_snapshots(&self, now: Instant) -> Vec<DomainSnapshot> {
+        self.healing.snapshots(self.monotonic_ms(now))
+    }
+
+    pub(crate) fn healing_now_ms(&self, now: Instant) -> u64 {
+        self.monotonic_ms(now)
+    }
+
     /// Number of relayed connections currently open.
     pub fn active_flows(&self) -> usize {
         self.flows.len()

@@ -444,6 +444,26 @@
     <string name="rules_verdict_failed">Failed before</string>
     <string name="rules_verdict_unprobed">Not probed</string>
     <string name="rules_verdict_rtt">%1$d ms</string>
+    <string name="rules_healing_origins">Origins: %1$s</string>
+    <string name="rules_healing_origin_item">%1$s (TTL %2$ds)</string>
+    <string name="rules_healing_stats">Measured: %1$d ok / %2$d failed · %3$d timeouts</string>
+    <string name="rules_healing_rate">%1$d%% success</string>
+    <string name="rules_healing_latency">First byte %1$d ms avg · %2$d ms last</string>
+    <string name="rules_healing_last_ok">Last first-byte check: %1$s</string>
+    <string name="rules_healing_never_ok">No successful first-byte check yet</string>
+    <string name="rules_healing_why_selected">Preferred now (position %1$d)</string>
+    <string name="rules_healing_why_lower">Not selected: %1$d candidates rank ahead</string>
+    <string name="rules_healing_why_cooling">Held back: low-priority retry in %1$s</string>
+    <string name="rules_healing_why_stale">Not selected: its address origin expired</string>
+    <string name="rules_healing_why_probe">Low-priority retry in progress</string>
+    <string name="rules_healing_state_healthy">Healthy</string>
+    <string name="rules_healing_state_unverified">Unverified</string>
+    <string name="rules_healing_state_suspect">Suspect</string>
+    <string name="rules_healing_state_quarantined">Quarantined</string>
+    <string name="rules_healing_state_recovery_due">Recovery due</string>
+    <string name="rules_healing_state_stale">Origin expired</string>
+    <string name="rules_healing_state_probing">Probing</string>
+    <string name="rules_healing_state">State: %1$s</string>
     <!-- Only shown when at least one address is known-bad, so a healthy domain
          stays uncluttered. Both numbers are counts of addresses. -->
     <string name="rules_verdict_domain_bad">%1$d of %2$d addresses unusable</string>
