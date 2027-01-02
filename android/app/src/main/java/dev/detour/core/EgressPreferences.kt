@@ -51,6 +51,9 @@ internal object EgressPreferenceRules {
                     label.any { it !in 'a'..'z' && it !in '0'..'9' && it != '-' && it != '_' }
             }
         ) return null
+        // A dotted IPv4 literal is not a domain suffix. Reject all-numeric
+        // label sequences as well, since a public DNS name needs a name TLD.
+        if (labels.all { label -> label.all { it in '0'..'9' } }) return null
         return domain
     }
 
