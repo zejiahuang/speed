@@ -94,14 +94,20 @@ impl EgressPool {
                 last_failure: None,
             });
         }
-        for config in backups.iter().take(31usize.saturating_sub(exits.len())) {
-            exits.push(Exit {
-                config,
-                label: "backup",
-                state: ExitState::Closed,
-                consecutive_failures: 0,
-                last_failure: None,
-            });
+        // A backup is an alternative *to the primary*, never a way to enable an
+        // upstream exit while the primary switch is off. Without a primary the
+        // pool stays empty, so a stray settings fragment cannot silently start
+        // proxying traffic.
+        if !exits.is_empty() {
+            for config in backups.iter().take(31usize.saturating_sub(exits.len())) {
+                exits.push(Exit {
+                    config,
+                    label: "backup",
+                    state: ExitState::Closed,
+                    consecutive_failures: 0,
+                    last_failure: None,
+                });
+            }
         }
         Self {
             exits,
@@ -350,5 +356,13 @@ mod tests {
         assert_eq!(pool.select(now, 1), Some(1));
         assert_eq!(pool.select(now, 3), None);
         assert_eq!(pool.select(now, 0), Some(0));
+    }
+
+    #[test]
+    fn backups_without_a_primary_do_not_enable_proxying() {
+        let now = Instant::now();
+        let mut pool = EgressPool::new(None, &[proxy(2)]);
+        assert!(pool.is_empty());
+        assert_eq!(pool.select(now, 0), None);
     }
 }

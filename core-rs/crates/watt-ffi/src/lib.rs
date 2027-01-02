@@ -682,6 +682,37 @@ pub(crate) fn apply_settings(mut config: StackConfig, json: &str) -> StackConfig
         }
     }
 
+    // Ordered failover exits. They are meaningful only together with an active
+    // primary; `EgressPool::new` enforces that even if a hand-edited document
+    // contains backups without one. Invalid entries are skipped individually so
+    // one typo does not disable a working primary or its other backups.
+    if let Some(entries) = object.get("upstream_backups").and_then(|v| v.as_array()) {
+        let mut backups = Vec::new();
+        for (index, entry) in entries.iter().take(30).enumerate() {
+            let kind = entry
+                .get("kind")
+                .and_then(|v| v.as_str())
+                .and_then(ProxyKind::parse);
+            let address = entry
+                .get("address")
+                .and_then(|v| v.as_str())
+                .and_then(|raw| raw.parse::<SocketAddr>().ok());
+            match (kind, address) {
+                (Some(kind), Ok(address)) => backups.push(ProxyConfig {
+                    kind,
+                    address,
+                    username: entry.get("username").and_then(|v| v.as_str()).map(str::to_string),
+                    password: entry.get("password").and_then(|v| v.as_str()).map(str::to_string),
+                }),
+                _ => log::warn!(
+                    "watt: backup upstream exit #{} was ignored — it needs a supported kind and a literal host:port address",
+                    index + 1
+                ),
+            }
+        }
+        config.upstream_backups = backups;
+    }
+
     if let Some(url) = text("dns_upstream_url") {
         // The upstream resolver, for names the rule set does not own. As with the
         // exit above there is exactly one rule: a resolver exists when the
@@ -2732,6 +2763,28 @@ mod tests {
         .upstream_proxy
         .expect("a missing password is not a reason to drop the exit");
         assert_eq!(half.credentials(), None);
+    }
+
+    #[test]
+    fn backup_exits_keep_order_credentials_and_skip_only_invalid_entries() {
+        let configured = apply_settings(
+            StackConfig::default(),
+            r#"{"upstream_proxy_kind":"socks5","upstream_proxy_address":"203.0.113.7:1080",
+                "upstream_backups":[
+                    {"kind":"http-connect","address":"203.0.113.8:8080","username":"u","password":"p"},
+                    {"kind":"socks5","address":"not-an-address"},
+                    {"kind":"socks4","address":"203.0.113.9:1080"},
+                    {"kind":"socks5","address":"203.0.113.10:1080"}
+                ]}"#,
+        );
+        assert_eq!(configured.upstream_backups.len(), 2);
+        assert_eq!(configured.upstream_backups[0].kind, ProxyKind::HttpConnect);
+        assert_eq!(configured.upstream_backups[0].credentials(), Some(("u", "p")));
+        assert_eq!(configured.upstream_backups[1].address, "203.0.113.10:1080".parse().unwrap());
+        assert!(configured.upstream_backups[1].credentials().is_none());
+
+        let pool = watt_stack::egress::EgressPool::new(None, &configured.upstream_backups);
+        assert!(pool.is_empty(), "backups must never enable an upstream on their own");
     }
 
     #[test]
