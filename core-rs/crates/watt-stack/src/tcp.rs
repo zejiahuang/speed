@@ -2697,9 +2697,15 @@ impl TcpRelay {
                 let outcome = match (winner, flow.failed, flow.bytes_from_upstream) {
                     (None, true, _) => "connect_failed",
                     (None, false, _) => "closed_early",
-                    (Some(_), _, received) if received > 0 => "response_received",
-                    (Some(_), _, 0) if flow.bytes_to_upstream > 0 => "sent_no_response",
-                    (Some(_), _, 0) => "connected_no_data",
+                    (Some(_), _, received) => {
+                        if received > 0 {
+                            "response_received"
+                        } else if flow.bytes_to_upstream > 0 {
+                            "sent_no_response"
+                        } else {
+                            "connected_no_data"
+                        }
+                    }
                 };
                 self.flight.push(FlightRecord {
                     id: flow.flight_id,
